@@ -1,0 +1,144 @@
+namespace scope
+
+//! The sidebar, driven as the page drives it.
+
+priv fn two_brains() -> (App, Catalog) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    let c = open_catalog(build_catalog()?)
+    let a = App.fresh(9)
+    step(mut a,c,Event { t:"size", x:1440.0, y:900.0, v:"http://here/", now:1000 })
+    let doc = "{\"name\":\"T\",\"variables\":[{\"id\":\"v1\",\"type\":\"number\",\"scope\":\"Global\",\"name\":\"Round\"}],\"graphs\":[{\"id\":\"one\",\"name\":\"One\",\"nodes\":[
+        {\"id\":\"d\",\"defId\":\"declare-number-variable\",\"variableId\":\"v1\",\"x\":0,\"y\":0,\"values\":{\"initial_value\":3}},
+        {\"id\":\"e\",\"defId\":\"on-player-killed\",\"x\":0,\"y\":300},
+        {\"id\":\"s\",\"defId\":\"set-number-variable\",\"variableId\":\"v1\",\"x\":400,\"y\":300,\"values\":{\"value\":5}}],
+        \"edges\":[{\"id\":\"w\",\"from\":{\"node\":\"e\",\"pin\":\"exec_out\"},\"to\":{\"node\":\"s\",\"pin\":\"exec_in\"}}]},
+        {\"id\":\"two\",\"name\":\"Two\",\"nodes\":[
+        {\"id\":\"g\",\"defId\":\"get-number-variable\",\"x\":0,\"y\":0,\"values\":{\"identifier\":\"Round\",\"scope\":\"Global\"}},
+        {\"id\":\"t\",\"defId\":\"trigger-custom-event-global\",\"x\":0,\"y\":300,\"values\":{\"identifier\":\"Go\"}}],\"edges\":[]}]}"
+    open_project(mut a,load(std.bytes.of_str(doc),c)?)
+    (a,c)
+}
+
+test "a variable's uses are found in every brain and said in words" {
+    let (a,_) = provide { std.sys.Host } { two_brains()? }
+    let all = names_of(a.project,"variable")
+    assert all.len() == 1
+    let n = all[0].clone()
+    assert n.uses.len() == 3 && n.writes == 1 && n.reads == 1 && n.declared && n.start == "3"
+    let b = a.project.brains[0]
+    assert use_words(b,links(b),n.uses[0]) == "Starts as 3"
+    assert use_words(b,links(b),n.uses[1]) == "Set to 5"
+    assert runs_from(b,links(b),n.uses[1].node) == "On Player Killed"
+    assert names_of(a.project,"event")[0].state() == "Nothing listens"
+}
+
+test "renaming a variable changes the project's list and every node, and undoes in one step" {
+    let (a,c) = provide { std.sys.Host } { two_brains()? }
+    let s = names_of(a.project,"variable")[0].symbol.clone()
+    run(mut a,c,"rename-name:$s","")
+    assert a.edit.kind == "name" && a.edit.text == "Round"
+    a.edit.text = "Wave"
+    finish_edit(mut a)
+    let after = names_of(a.project,"variable")
+    assert after.len() == 1 && after[0].name == "Wave" && after[0].uses.len() == 3
+    assert a.project.variables.contains("Wave")
+    assert a.undo.len() == 1
+    undo(mut a,c)
+    let back = names_of(a.project,"variable")
+    assert back.len() == 1 && back[0].name == "Round" && back[0].uses.len() == 3 && a.project.variables.contains("Round")
+}
+
+test "scope, start value, delete and a brain's name are edits too" {
+    let (a,c) = provide { std.sys.Host } { two_brains()? }
+    let s = names_of(a.project,"variable")[0].symbol.clone()
+    set_start(mut a,s,"2*4")
+    assert names_of(a.project,"variable")[0].start == "8"
+    run(mut a,c,"scope:Object:$s","")
+    let n = names_of(a.project,"variable")[0].clone()
+    assert n.place == "Object" && n.uses.len() == 3
+    run(mut a,c,"drop-name:${n.symbol}","")
+    assert names_of(a.project,"variable").is_empty() && a.project.brains[1].nodes.len() == 1
+    run(mut a,c,"rename-brain:two","")
+    a.edit.text = "Waves"
+    finish_edit(mut a)
+    assert a.project.brains[1].name == "Waves"
+    for _ in 0..4 { undo(mut a,c) }
+    assert a.project.brains[1].name == "Two" && names_of(a.project,"variable")[0].start == "3"
+}
+
+test "search finds values in every brain, and Enter goes from one to the next" {
+    let (a,c) = provide { std.sys.Host } { two_brains()? }
+    step(mut a,c,Event { t:"cmd", k:"find" })
+    assert a.panel == "search"
+    step(mut a,c,Event { t:"in", k:"search", v:"round" })
+    assert matches(a).len() == 3
+    step(mut a,c,Event { t:"key", k:"Enter", v:"search" })
+    let first = a.sel[0].clone()
+    step(mut a,c,Event { t:"key", k:"Enter", v:"search" })
+    assert a.sel[0] != first
+    a.side.strict = true
+    assert matches(a).is_empty()
+}
+
+test "a row dragged onto the canvas puts its node there" {
+    let (a,c) = provide { std.sys.Host } { two_brains()? }
+    let s = names_of(a.project,"variable")[0].symbol.clone()
+    step(mut a,c,Event { t:"carry", k:"name:$s", x:900.0, y:400.0, alt:true })
+    let n = a.project.brains[0].nodes[a.project.brains[0].nodes.len()-1].clone()
+    assert n.op == "set" && n.symbol == s
+    // Let go over the list, it's nothing.
+    step(mut a,c,Event { t:"carry", k:"name:$s", x:200.0, y:400.0 })
+    assert a.undo.len() == 1
+}
+
+test "every tab is drawn, and the same tab folds the sidebar" {
+    let (a,c) = provide { std.sys.Host } { two_brains()? }
+    a.panel = ""
+    for t in TABS {
+        run(mut a,c,"panel:$t","")
+        assert a.panel == t && panel_html(a).contains("aria-selected='true'")
+    }
+    run(mut a,c,"panel:comments","")
+    assert a.panel == ""
+    run(mut a,c,"sidebar","")
+    assert a.panel == "comments"
+}
+
+test "a finding is a few words that lead to its other nodes and open to the reason" {
+    let (a,c) = provide { std.sys.Host } { two_brains()? }
+    run(mut a,c,"go:1:g","")
+    let html = inspector_html(a,c)
+    assert html.contains(">Declare</span><b>1</b>") && html.contains(">Set</span><b>1</b>") && !html.contains("B1:N")
+    for p in mut a.project.brains[1].nodes[0].pins { if p.id == "scope" { p.value = "Local" } }
+    settle(mut a.project.brains[1])
+    check_project(mut a.project)
+    let b = a.project.brains[1]
+    let x = [x.clone() for x in b.issues if x.code == "variable-scope-mismatch"][0].clone()
+    assert issue_brief(a.project,b,x) == "Variable declared as different scope"
+    let shut = inspector_html(a,c)
+    assert shut.contains("Variable declared as different scope") && shut.contains("data-cmd='go:0:d'") && !shut.contains("class='fix'")
+    run(mut a,c,"fold:${why_key(b,x)}","")
+    assert inspector_html(a,c).contains("class='fix'")
+    run(mut a,c,"go:0:d","")
+    assert a.at == 0 && a.sel == ["n:d"]
+}
+
+test "the lists keep their order when another brain is on screen" {
+    let (a,_) = provide { std.sys.Host } { two_brains()? }
+    a.side.everywhere = true
+    a.side.query = "o"
+    for tab in ["issues","variables","events","search","brains","comments"] {
+        a.panel = tab.clone()
+        a.at = 0
+        let first = shape_of(panel_html(a))
+        a.at = 1
+        assert "$tab ${shape_of(panel_html(a))}" == "$tab $first"
+    }
+}
+
+/// The commands of a page's rows in order, with the brain each names.
+priv fn shape_of(page: str) -> str {
+    let out = Vec.new<str>()
+    for bit in page.split("data-cmd='") { out.push(bit.split("'").get_cloned(0) ?? "") }
+    for name in ["One","Two"] { out.push("$name ${page.split(name).len()}") }
+    std.text.join(out," ")
+}

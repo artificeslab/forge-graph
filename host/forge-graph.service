@@ -1,0 +1,23 @@
+# A user service: put the folder in ~/forge-graph, this file in ~/.config/systemd/user, then
+#   systemctl --user enable --now forge-graph
+# `loginctl enable-linger` keeps it running when you're logged out.
+[Unit]
+Description=Forge graph
+After=network-online.target
+
+[Service]
+ExecStart=%h/forge-graph/forge-graph
+Environment=PORT=8080 DATA=%S/forge-graph
+# Settings, one NAME=value a line.
+EnvironmentFile=-%h/forge-graph/.env
+StateDirectory=forge-graph
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+UMask=0077
+
+[Install]
+WantedBy=default.target

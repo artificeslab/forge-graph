@@ -1,0 +1,69 @@
+namespace scope
+
+//! Stopwatches. A stopwatch is only a name: every brain shares the one of that name, so it has
+//! no scope, and there's none until a Create Stopwatch runs.
+
+priv fn is_watch(symbol: str) -> bool { symbol.starts_with("stopwatch/") }
+
+/// What a node does to a stopwatch, or "".
+priv fn watch_role(game: str) -> str {
+    match game {
+        "Create Stopwatch" => "create", "Start Stopwatch" => "start", "Restart Stopwatch" => "restart", "Pause Stopwatch" => "pause"
+        "Reset Stopwatch" => "reset", "When Stopwatch Reaches N Seconds" => "reach", "Get Elapsed Time" => "elapsed", _ => ""
+    }
+}
+
+/// What a node does to the name it's called by.
+priv fn role_of(n: Node) -> str { if n.op != "" { n.op.clone() } else { watch_role(n.game) } }
+
+/// "Reset Countdown", "On Countdown Reaches 20 Seconds".
+priv fn name_watch(mut n: Node) {
+    if n.called == "" { return }
+    n.symbol = "stopwatch/all/${n.called}"
+    n.title = n.name.replace("Stopwatch",n.called)
+    let at = seconds_of(n)
+    if at != "" { n.title = n.title.replace("N Seconds",at) }
+}
+
+/// "20 Seconds" where that's typed in, or "".
+priv fn seconds_of(n: Node) -> str {
+    for q in n.pins { if q.input && q.alias == "Time N" && q.wires == 0 && q.value != "" { return "${value_text(q)} Second${if q.value == "1" { "" } else { "s" }}" } }
+    ""
+}
+
+/// The time an event waits for, to put them in order.
+priv fn reach_at(p: Project, u: Use) -> u64 {
+    for q in p.brains[u.brain].nodes[u.node].pins { if u.role == "reach" && q.input && q.alias == "Time N" && q.wires == 0 { return (std.num.max((try std.num.parse_f64(q.value)).ok() ?? 0.0,0.0)*1000.0).to_u64() } }
+    0
+}
+
+/// Whether a node sets it going.
+priv fn starts_watch(n: Node) -> bool { n.game is "Start Stopwatch" | "Restart Stopwatch" || (n.game == "Create Stopwatch" && !is_off(n,"Start Immediately")) }
+
+/// What a use of one does, in words.
+priv fn watch_words(b: Brain, l: Links, u: Use) -> str {
+    let n = b.nodes[u.node]
+    match u.role {
+        "create" => if starts_watch(n) { "Created and started" } else { "Created, not started" }
+        "start" => "Started"
+        "restart" => "Restarted from 0"
+        "pause" => "Paused"
+        "reset" => "Set to 0 and stopped"
+        _ => {
+            let at = seconds_of(n)
+            let what = "Nothing"
+            for w in l.out[u.node] { if b.wires[w].ty == "exec" { what = b.nodes[b.wires[w].to].title.clone(); break } }
+            "${if at == "" { "At a wired time" } else { "At ${std.text.lower(at)}" }}: $what"
+        }
+    }
+}
+
+/// Each thing done to a stopwatch, under its own heading.
+priv fn watch_heads() -> Vec<(str, str)> { [("Create","create"),("Start","start"),("Restart","restart"),("Pause","pause"),("Reset","reset"),("On Reaches","reach"),("Get Elapsed Time","elapsed")] }
+
+priv fn watch_menu(s: str) -> str {
+    let h = kit.item("place:reach:$s","lightning","Add On Reaches","Drag")
+    h.push(kit.item("place:elapsed:$s","eye","Add Get Elapsed","Alt drag"))
+    for (role,glyph,text) in [("create","timer","Create"),("start","play","Start"),("restart","arrow-clockwise","Restart"),("pause","pause","Pause"),("reset","stop","Reset")] { h.push(kit.item("place:$role:$s",glyph,"Add $text","")) }
+    h
+}

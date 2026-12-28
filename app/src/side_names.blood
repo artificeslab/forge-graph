@@ -1,0 +1,110 @@
+namespace scope
+
+//! The variables, the custom events and the stopwatches: each opens to everywhere it's used, in words.
+
+priv fn place_glyph(place: str) -> str { match place { "Global" => "globe", "Object" => "cube", _ => "brain" } }
+priv fn place_order(place: str) -> str { match place { "Local" => "1", "Global" => "2", _ => "3" } }
+
+/// The heading a name is under, and where that heading comes.
+priv fn heading(a: App, n: Name) -> (str, str) {
+    match a.side.group {
+        "type" if n.ty != "stopwatch" => ("1",if n.ty == "event" { "Custom events" } else { words(n.ty.replace("-","_")) })
+        "state" => { let s = n.state(); (if s == "In use" { "9" } else if s == "Constant" { "8" } else if n.clash_kind != "" { "0" } else if s is "Never declared" | "Never triggered" | "Never created" | "Never started" { "1" } else { "2" },s) }
+        "none" => ("","")
+        _ => {
+            if n.ty == "stopwatch" { return ("","") }
+            if n.place != "Local" { return (place_order(n.place),n.place.clone()) }
+            let g = if n.uses.is_empty() { a.at } else { n.uses[0].brain }
+            ("1${std.text.fmt_hex_u64(g,4)}",brain_name(a.project,g))
+        }
+    }
+}
+
+priv fn side_names(a: App, kind: str) -> str {
+    let all = names_of(a.project,kind)
+    let filter = a.find.trim()
+    let shown = [i for i in 0..all.len() if filter == "" || passes(filter,"${all[i].name} ${all[i].ty} ${all[i].place} ${all[i].state()}")]
+    let h = side_top(match kind { "event" => "Custom events", "stopwatch" => "Stopwatches", _ => "Variables" },"<b class='count'>${all.len()}</b>${kit.button("list-menu:names-view:","sliders-horizontal","",kit.Look { tip:"Group and sort" })}",kit.search("find",a.find,if kind == "stopwatch" { "Filter by name" } else { "Filter by name, type or scope" }))
+    h.push("<div class='list'>")
+    if shown.is_empty() { return "$h<p class='none'>${if filter != "" { "No match" } else { match kind { "event" => "No custom events", "stopwatch" => "No stopwatches", _ => "No variables" } }}</p></div>" }
+    let heads: Vec<(str, str)> = [heading(a,n) for n in all]
+    shown.sort_by({ i, j =>
+        let first = std.Ord.cmp(heads[i],heads[j])
+        if first != std.Ordering.Equal { return first }
+        match a.side.sort {
+            "uses" => std.Ord.cmp((all[j].uses.len(),std.text.lower(all[i].name)),(all[i].uses.len(),std.text.lower(all[j].name)))
+            "file" => std.Ord.cmp(i,j)
+            _ => std.Ord.cmp((std.text.lower(all[i].name),i),(std.text.lower(all[j].name),j))
+        }
+    })
+    let now = ""
+    let open = true
+    for k in 0..shown.len() {
+        if k >= 600 { h.push("<p class='none'>${shown.len()-k} more. Filter to see them.</p>"); break }
+        let i = shown[k]
+        let title = heads[i].1.clone()
+        if title != "" && title != now {
+            let key = "names/$title"
+            open = is_open(a,key,true)
+            h.push(kit.head("fold:$key",title,kit.Row { caret:caret(open), count:"${shown.count({ j => heads[j].1 == title })}" }))
+            now = title
+        }
+        if open { h.push(name_row(a,all[i])) }
+    }
+    "$h</div>"
+}
+
+priv fn name_row(a: App, n: Name) -> str {
+    let s = n.symbol
+    let event = n.ty == "event"
+    let watch = n.ty == "stopwatch"
+    if a.edit.kind == "name" && a.edit.key == s { return kit.row_field("edit",a.edit.text,if event { "lightning" } else if watch { "timer" } else { "brackets-curly" }) }
+    let picked = a.sel.len() == 1 && !n.uses.is_empty() && a.project.brains[a.at].nodes.any({ m => m.symbol == s && a.sel[0] == "n:${m.id}" })
+    let open = is_open(a,"name/$s",false)
+    let state = n.state()
+    let alarm = if n.clash_kind != "" { "error" } else { match state { "Never declared" | "Never created" => "error", "In use" | "Constant" => "", _ => "quiet" } }
+    let end = ""
+    if a.edit.kind == "start" && a.edit.key == s { end.push(kit.row_field("edit",a.edit.text,"")) }
+    else if n.start != "" { end.push(kit.chip("start:$s","",n.start,"Starts as ${n.start}")) }
+    if !event && !watch { end.push(kit.chip("list-menu:name:$s",place_glyph(n.place),"",if n.place == "Object" { "One for each object" } else if n.place == "Global" { "Global" } else { "Local to one brain" })) }
+    end.push("<b class='count' title='${n.writes} ${if event { "triggers" } else if watch { "changes" } else { "writes" }}, ${n.reads} ${if event { "listeners" } else { "reads" }}'>${n.uses.len()}</b>")
+    let h = kit.row("fold:name/$s",n.name,kit.Row {
+        glyph:if event { if n.place == "Global" { "globe" } else { "lightning" } } else if alarm == "error" { "warning" } else if watch { "timer" } else { "brackets-curly" }, tone:if alarm == "error" { "#ff6b6b" } else if watch { "#25c2a0" } else { hex_text(n.color) }
+        caret:caret(open), fold:"fold:name/$s", on:picked, find:finding(a), end, detail:if alarm == "" { "" } else { state.clone() }
+        tip:"${n.name}: ${if event { "custom event" } else if watch { "one stopwatch for every brain" } else { words(n.ty.replace("-","_")) }}", twice:"rename-name:$s", menu:"name:$s", carry:if n.uses.is_empty() { "" } else { "name:$s" }
+    })
+    if !open { return h }
+    // The links of each brain it's in, made once.
+    let last = 99999u64
+    let l = Links { into:[], out:[] }
+    for u in n.uses {
+        let b = a.project.brains[u.brain]
+        if u.brain != last { l = links(b); last = u.brain }
+        h.push(use_row(a,b,l,u,true))
+    }
+    if !n.other.is_empty() {
+        h.push("<p class='why'>${kit.esc(n.clash)}</p>")
+        for u in n.other {
+            let b = a.project.brains[u.brain]
+            h.push(use_row(a,b,links(b),u,true))
+        }
+    }
+    if n.uses.is_empty() { h.push("<p class='why'>Listed in the project, on no node.</p>") }
+    h
+}
+
+/// One use of a name: what it does there, the event it runs from, and its brain. `mark` shows
+/// its role, for a list that mixes them.
+priv fn use_row(a: App, b: Brain, l: Links, u: Use, mark: bool) -> str {
+    let from = runs_from(b,l,u.node)
+    let place = if a.project.brains.len() < 2 || u.brain == a.at && !mark { "" } else { brain_name(a.project,u.brain) }
+    let id = b.nodes[u.node].id.clone()
+    let words = use_words(b,l,u)
+    // Under its own heading, a trigger is told apart by where it's triggered from.
+    let plain = !mark && u.role is "trigger" | "toggle" | "start" | "restart" | "pause" | "reset"
+    let name = if plain { if from == "" { "No event" } else { "From $from" } } else { words }
+    let sent = if plain && u.role == "trigger" { ["${q.label} ${value_text(q)}" for q in b.nodes[u.node].pins if q.input && q.wires == 0 && q.value != "" && q.ty != "identifier" && q.ty != "exec"] } else { Vec.new<str>() }
+    if place != "" { sent.push(place.clone()) }
+    let detail = if plain { std.text.join(sent," · ") } else if from == "" || u.role is "listen" | "reach" { place } else if place == "" { from } else { "$from · $place" }
+    kit.row("go:${u.brain}:$id",name,kit.Row { inside:true, glyph:if mark { role_glyph(u.role) } else { "" }, tone:role_tone(u.role), detail, on:u.brain == a.at && a.sel.contains("n:$id") })
+}

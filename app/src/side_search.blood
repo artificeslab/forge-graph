@@ -1,0 +1,103 @@
+namespace scope
+
+//! Search through every brain: node names, the values in them, notes, comments, groups and
+//! writing on the canvas. Each result shows the words that matched.
+
+priv struct Match {
+    brain: u64
+    key: str
+    title: str
+    glyph: str
+    tone: str
+    /// The field it's in and the text round it. Empty when it's the title.
+    place: str = ""
+    text: str = ""
+}
+
+priv const MOST: u64 = 500
+
+priv fn look_for(a: App) -> kit.Find { kit.Find { text:a.side.query.trim(), strict:a.side.strict, whole:a.side.whole } }
+
+/// A long text cut to what's near the match.
+priv fn near(text: str, from: u64) -> str {
+    let line = text.replace("\n"," ")
+    if from < 28 || line.len() != text.len() { return line }
+    let at = line.floor_char_boundary(from-18)
+    "…${line[at..line.len()]}"
+}
+
+priv fn matches(a: App) -> Vec<Match> {
+    let out = Vec.new<Match>()
+    let f = look_for(a)
+    if f.text == "" { return out }
+    let loose = !f.strict && !f.whole && f.text.contains(" ")
+    for g in 0..a.project.brains.len() {
+        let b = a.project.brains[g]
+        for i in 0..b.nodes.len() {
+            if out.len() >= MOST { return out }
+            let n = b.nodes[i]
+            let m = Match { brain:g, key:"n:${n.id}", title:n.title.clone(), glyph:n.glyph.clone(), tone:hex_text(kind_color(a.colors,n)) }
+            if kit.spot(n.title,f,0).is_some() || address_of(g,i) == std.text.upper(f.text) || loose && passes(f.text,n.title) { out.push(move m); continue }
+            let fields: Vec<(str, str)> = [("Type",n.name.clone()),("Note",n.note.clone())]
+            for p in n.pins { if p.value != "" && p.ty != "identifier" { fields.push((p.label.clone(),value_text(p))) } }
+            for (place,text) in fields {
+                if kit.spot(text,f,0) is .Some((from,_)) { m.place = place.clone(); m.text = near(text,from); out.push(m.clone()); break }
+            }
+        }
+        let others: Vec<(str, str, str, str)> = []
+        for q in b.groups { others.push(("g:${q.id}","bounding-box","Group",q.name.clone())); others.push(("g:${q.id}","bounding-box","Group note",q.note.clone())) }
+        for q in b.frames { others.push(("f:${q.id}","frame-corners","Frame",q.title.clone())) }
+        for q in b.marks { others.push(("m:${q.id}","text-t","Text",q.text.clone())) }
+        for q in b.comments { others.push(("c:${if q.parent == "" { q.id.clone() } else { q.parent.clone() }}","chat-circle","Comment",q.text.clone())) }
+        for (key,glyph,place,text) in others {
+            if kit.spot(text,f,0) is .Some((from,_)) { out.push(Match { brain:g, key:key.clone(), title:near(text,from), glyph:glyph.clone(), tone:"#9aa7b8", place:place.clone() }) }
+        }
+    }
+    out
+}
+
+priv fn side_search(a: App) -> str {
+    let f = look_for(a)
+    let buttons = "${kit.tool("side-set:strict:","text-aa","Match case","",a.side.strict)}${kit.tool("side-set:whole:","text-t","Whole word","",a.side.whole)}"
+    let h = side_top("Search",buttons,kit.search("search",a.side.query,"Nodes, values, notes"))
+    if f.text == "" { return "$h<p class='none'>Every brain is searched. Enter goes to the next match.</p>" }
+    let found = matches(a)
+    let brains: u64 = 0
+    for g in 0..a.project.brains.len() { if found.any({ m => m.brain == g }) { brains += 1 } }
+    h.push("<p class='tally'>${if found.is_empty() { "No match" } else { "${found.len()}${if found.len() >= MOST { "+" } else { "" }} in $brains ${if brains == 1 { "brain" } else { "brains" }}" }}</p><div class='list'>")
+    for g in 0..a.project.brains.len() {
+        let count = found.count({ m => m.brain == g })
+        if count == 0 { continue }
+        let key = "search/$g"
+        let open = is_open(a,key,true)
+        h.push(kit.head("fold:$key",brain_name(a.project,g),kit.Row { caret:caret(open), count:"$count" }))
+        if !open { continue }
+        for m in found {
+            if m.brain != g { continue }
+            h.push(kit.row("spot:$g:${m.key}",m.title,kit.Row { inside:true, glyph:m.glyph.clone(), tone:m.tone.clone(), detail:if m.text == "" { m.place.clone() } else { "${m.place}: ${m.text}" }, on:g == a.at && a.sel.contains(m.key), find:kit.Find { text:f.text.clone(), strict:f.strict, whole:f.whole } }))
+        }
+    }
+    "$h</div>"
+}
+
+/// Go to the next match, or the one before.
+priv fn next_match(mut a: App, back: bool) {
+    let found = matches(a)
+    if found.is_empty() { return }
+    let n = found.len()
+    let now = a.sel.get_cloned(0) ?? ""
+    let at = found.find_index({ m => m.brain == a.at && m.key == now })
+    let next = if at is .Some(i) { if back { (i+n-1)%n } else { (i+1)%n } } else { found.find_index({ m => m.brain == a.at }) ?? 0 }
+    let m = found[next]
+    show_thing(mut a,m.brain,m.key)
+}
+
+/// Go to anything in a brain by its key.
+priv fn show_thing(mut a: App, brain: u64, key: str) {
+    go_to_brain(mut a,brain)
+    if key.len() < 3 || a.at != brain { return }
+    let id = key[2..key.len()].clone()
+    if key.starts_with("n:") { go_to_node(mut a,id) }
+    else if key.starts_with("c:") { show_comment(mut a,id) }
+    else { a.sel = [key.clone()]; reveal(mut a,key) }
+}

@@ -1,0 +1,255 @@
+namespace scope
+
+//! Every node type of the game, its pins and what a pin's type takes, from `data`.
+//! Packed once when the page opens and unpacked only by what needs it.
+
+@derive(bind.Pack)
+pub struct DefPin {
+    id: str
+    name: str
+    game: str
+    ty: str
+    input: bool
+    required: bool
+    property: bool
+    menu: bool
+    reads: str
+    about: str
+}
+
+@derive(bind.Pack)
+pub struct Def {
+    id: str
+    name: str
+    game: str
+    kind: str
+    category: str
+    about: str
+    keywords: str
+    replaced: str
+    /// declare, get, set, increment, toggle, trigger or listen.
+    op: str
+    /// The type a variable node holds.
+    holds: str
+    is_global: bool
+    is_async: bool
+    wiki: str
+    pins: Vec<DefPin>
+}
+
+@derive(bind.Pack)
+pub struct TypeInfo {
+    id: str
+    label: str
+    family: str
+    color: u32
+    editor: str
+    choices: str
+    unset: bool
+}
+
+/// A part of a long list: "Campaign", and the places of what's in it.
+@derive(bind.Pack)
+pub struct Shelf { name: str, members: Vec<u64> }
+
+@derive(bind.Pack)
+pub struct Choices {
+    id: str
+    values: Vec<str>
+    /// What the game keeps for each, where that isn't its place in the list.
+    stored: Vec<str>
+    /// The game keeps a choice as its place in the list.
+    counted: bool
+    /// Each one's picture, by its number in the game's artwork.
+    icons: Vec<str>
+    shelves: Vec<Shelf>
+    /// They're sounds that can be played, by what's stored.
+    heard: bool
+}
+
+@derive(bind.Pack)
+pub struct Catalog {
+    defs: Vec<Def>
+    names: Map<str,u64>
+    types: Vec<TypeInfo>
+    choices: Vec<Choices>
+    /// What the game calls each type of placed object, by the type's number.
+    objects: Map<str,str>
+}
+
+pub fn Catalog.empty() -> Catalog {
+    Catalog { defs:[], names:Map.new<str,u64>(), types:[], choices:[], objects:Map.new<str,str>() }
+}
+
+pub fn Catalog.find(c: Catalog, id: str) -> Option<u64> { c.names.lookup(id) }
+
+pub fn Catalog.type_at(c: Catalog, id: str) -> Option<u64> { c.types.find_index({ t => t.id == id }) }
+
+/// An unset pin of this type still has a value in game: 0, off, or the first choice.
+pub fn Catalog.defaults(c: Catalog, ty: str) -> bool {
+    let .Some(i) = c.type_at(ty) else { return false }
+    !c.types[i].unset && (c.types[i].editor is "Number" | "Boolean" | "Vector3" | "Enum")
+}
+
+/// The list a dropdown for this type offers.
+pub fn Catalog.choices_of(c: Catalog, ty: str) -> Option<u64> {
+    let .Some(i) = c.type_at(ty) else { return .None }
+    if c.types[i].choices == "" { return .None }
+    c.choices.find_index({ l => l.id == c.types[i].choices })
+}
+
+pub fn Catalog.offers(c: Catalog, ty: str) -> Vec<str> {
+    if c.choices_of(ty) is .Some(i) { c.choices[i].values.clone() } else { [] }
+}
+
+priv fn hex_color(text: str) -> u32 {
+    if text.len() != 7 || text.byte(0) != 35 { return 0x9aa3adff }
+    let total: u32 = 0
+    for i in 1..7 {
+        let .Some(n) = std.enc.hex_nibble(text.byte(i)) else { return 0x9aa3adff }
+        total = total*16 + n.to_u32()
+    }
+    total*256 + 255
+}
+
+priv fn texts(v: std.json.Value) -> Vec<str> {
+    let out = Vec.new<str>()
+    if !v.is_array() { return out }
+    for i in 0..v.len() { out.push(show(v.at(i) ?? .Null)) }
+    out
+}
+
+priv fn shelves_of(v: std.json.Value) -> Vec<Shelf> {
+    let out = Vec.new<Shelf>()
+    if !v.is_array() { return out }
+    for i in 0..v.len() {
+        let g = v.at(i) ?? .Null
+        out.push(Shelf { name:read(g,"name"), members:[std.num.parse_u64(t) ?? 0 for t in texts(field(g,"members"))] })
+    }
+    out
+}
+
+priv fn read_def(d: std.json.Value) -> Def {
+    let variable = field(d,"variable")
+    let event = field(d,"customEvent")
+    let def = Def {
+        id: read(d,"id"), name: read(d,"name"), game: read(d,"gameName"), kind: read(d,"kind")
+        category: read(d,"category"), about: read(d,"description"), keywords: std.text.join(texts(field(d,"keywords"))," ")
+        replaced: read(d,"replacedBy"), op: if event.is_null() { read(variable,"op") } else { read(event,"op") }
+        holds: read(variable,"type"), is_global: flag(event,"global"), is_async: flag(event,"async"), wiki: read(d,"wikiUrl"), pins: []
+    }
+    let pins = field(d,"pins")
+    for i in 0..pins.len() {
+        let p = pins.at(i) ?? .Null
+        let game = read(p,"gameName")
+        def.pins.push(DefPin {
+            id: read(p,"id"), name: read(p,"name"), ty: read(p,"type"), input: read(p,"direction") == "in"
+            game: if game == "" { read(p,"name") } else { game.clone() }
+            required: flag(p,"required"), property: flag(p,"property"), menu: flag(p,"menu")
+            reads: read(p,"readAt"), about: read(p,"description")
+        })
+    }
+    def
+}
+
+/// Read the catalogue's JSON, with the pin types added to it.
+pub fn read_catalog(bytes: [u8]) -> Catalog fails { std.Malformed } {
+    let doc = std.json.Value.parse_bytes(bytes) ?? .Null
+    let defs = field(doc,"nodes")
+    let types = field(doc,"types")
+    let lists = field(doc,"enums")
+    if !defs.is_array() || !types.is_array() { fail std.Malformed { at: 0 } }
+    let c = Catalog.empty()
+    for i in 0..defs.len() {
+        let d = read_def(defs.at(i) ?? .Null)
+        // The names in Halo's files resolve too, to the node that isn't retired.
+        if d.game != "" && (d.replaced == "" || !c.names.contains(d.game)) { c.names.insert(d.game.clone(),i) }
+        c.defs.push(move d)
+    }
+    for i in 0..c.defs.len() { c.names.insert(c.defs[i].id.clone(),i) }
+    for i in 0..types.len() {
+        let t = types.at(i) ?? .Null
+        let info = TypeInfo {
+            id: read(t,"id"), label: read(t,"label"), family: read(t,"family"), color: hex_color(read(t,"color"))
+            editor: read(t,"editor"), choices: read(t,"enum_ref"), unset: flag(t,"no_default")
+        }
+        // The game's string_id: a place in its list of words, 0 or nothing without one. It is never text.
+        if info.id == "string" { info.editor = "Enum"; info.unset = true }
+        if info.choices != "" && !c.choices.any({ l => l.id == info.choices }) {
+            let list = field(lists,info.choices)
+            c.choices.push(Choices { id:info.choices.clone(), values:texts(field(list,"values")), stored:texts(field(list,"gameValues")), counted:read(list,"gameType") != "", icons:texts(field(list,"icons")), shelves:shelves_of(field(list,"groups")), heard:info.choices is "sound" | "music_track" | "audio_loop" | "voiceover" })
+        }
+        c.types.push(move info)
+    }
+    c
+}
+
+pub fn pack_catalog(c: Catalog) -> Vec<u8> {
+    let out = Vec.new<u8>()
+    c.pack(mut out.items)
+    out
+}
+
+pub fn open_catalog(bytes: [u8]) -> Catalog {
+    if bytes.len == 0 { return Catalog.empty() }
+    (try unpack_catalog(bytes)).ok() ?? Catalog.empty()
+}
+
+priv fn unpack_catalog(bytes: [u8]) -> Catalog fails { std.Malformed, bind.TooLarge } {
+    let r = bind.reader(bytes)?
+    let c: Catalog = bind.Pack.unpack(bytes,mut r)?
+    c
+}
+
+/// A node of this type with nothing set. An unknown type keeps its name and has no pins.
+priv fn blank(c: Catalog, id: str, def: str) -> Node {
+    let .Some(i) = c.find(def) else {
+        return Node { id:id.clone(), def:def.clone(), name:def.clone(), title:def.clone(), glyph:"question" }
+    }
+    let d = c.defs[i]
+    let n = Node {
+        id: id.clone(), def: d.id.clone(), name: d.name.clone(), title: d.name.clone(), game: d.game.clone()
+        kind: d.kind.clone(), category: d.category.clone(), glyph: glyph_of(d), op: d.op.clone(), is_async: d.is_async
+        holds: d.holds.clone(), hue: if c.type_at(d.holds) is .Some(t) { c.types[t].color } else { 0 }
+        retired: if c.find(d.replaced) is .Some(to) { c.defs[to].name.clone() } else { "" }
+    }
+    for p in d.pins {
+        let pin = Pin {
+            id: p.id.clone(), label: p.name.clone(), alias: p.game.clone(), ty: p.ty.clone(), input: p.input
+            required: p.required, property: p.property, menu: p.menu, reads: p.reads.clone(), preset: preset_of(d.game,p.game)
+        }
+        if c.type_at(p.ty) is .Some(t) {
+            pin.editor = c.types[t].editor.clone()
+            pin.color = c.types[t].color
+            pin.fallback = c.defaults(p.ty)
+            pin.list = c.types[t].family == "List"
+        }
+        n.pins.push(move pin)
+    }
+    measure(mut n)
+    n
+}
+
+/// The one icon a node shows, by what it does.
+priv fn glyph_of(d: Def) -> str {
+    if d.holds != "" { return if d.op == "declare" { "database" } else { "brackets-curly" } }
+    if d.op == "trigger" { return "paper-plane-tilt" }
+    if d.kind == "event" { return "lightning" }
+    let group = d.category.split(" ").get(0) ?? ""
+    match group {
+        "AI" | "Bots" => "robot"
+        "Audio" => "speaker-high"
+        "Debug" => "bug"
+        "Logic" => "git-branch"
+        "Math" => "sigma"
+        "Players" | "Units" => "user"
+        "Objects" | "Generic" => "cube"
+        "Lists" => "list-bullets"
+        "UI" => "chat-text"
+        "Traits" | "Skulls" => "sliders-horizontal"
+        "Stopwatches" => "timer"
+        "Inventory" => "backpack"
+        "Game" => "flag"
+        _ => if d.kind == "declaration" { "database" } else { "function" }
+    }
+}

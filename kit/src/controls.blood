@@ -1,0 +1,172 @@
+namespace kit
+
+//! The parts a panel is built from, as HTML. A `key` is a command
+//! the app runs, and any text is escaped here.
+
+/// An icon of the kit's set (`icons`), by its Phosphor name.
+pub fn icon(name: str) -> str {
+    if name == "" { return "" }
+    "<svg class='icon' aria-hidden='true'><use href='#i-${esc(name)}'/></svg>"
+}
+
+/// One of the game's icons, by its number, in the colour of the text around it. The page serves
+/// them from `icons/` where the artwork is; without it there's nothing to see.
+pub fn picture(number: str) -> str { "<span class='picture' style='--of:url(icons/${esc(number)}.png)'></span>" }
+
+/// Plays a sound file, and stops it.
+pub fn listen(file: str, looped: bool) -> str {
+    "<button type='button' class='chip bare listen' data-play='${esc(file)}'${if looped { " data-loop='1'" } else { "" }} title='Play' aria-label='Play' aria-pressed='false'>${icon("play")}${icon("stop")}</button>"
+}
+
+pub struct Look {
+    /// A tooltip. Needed when there are no words.
+    pub tip: str = ""
+    /// quiet, action, primary or danger.
+    pub style: str = "quiet"
+    pub on: bool = false
+    pub off: bool = false
+    /// The shortcut that does the same.
+    pub keys: str = ""
+}
+
+pub fn button(key: str, glyph: str, text: str, look: Look) -> str {
+    let tip = if look.tip == "" { text.clone() } else { look.tip.clone() }
+    let hint = if look.keys == "" { tip.clone() } else { "$tip  ${look.keys}" }
+    let shape = if text == "" { " bare" } else { "" }
+    let state = "${if look.on { " aria-pressed='true'" } else { "" }}${if look.off { " disabled" } else { "" }}"
+    "<button type='button' data-cmd='${esc(key)}' class='${look.style}$shape' aria-label='${esc(tip)}' title='${esc(hint)}'$state>${icon(glyph)}${if text == "" { "" } else { "<span>${esc(text)}</span>" }}</button>"
+}
+
+pub fn tool(key: str, glyph: str, tip: str, keys: str, on: bool) -> str { button(key,glyph,"",Look { tip:tip.clone(), keys:keys.clone(), on }) }
+
+/// A line of a menu.
+pub fn item(key: str, glyph: str, text: str, keys: str) -> str {
+    "<button type='button' role='menuitem' class='item' data-cmd='${esc(key)}'>${if glyph == "" { "<i></i>" } else { icon(glyph) }}<span>${esc(text)}</span><kbd>${esc(keys)}</kbd></button>"
+}
+
+pub fn rule() -> str { "<hr>" }
+
+pub fn section(name: str, count: str, body: str) -> str {
+    "<section><h3>${esc(name)}<b>${esc(count)}</b></h3>$body</section>"
+}
+
+/// A one-line field. `mode` is text or search.
+pub fn field(key: str, name: str, value: str, hint: str) -> str {
+    "<label class='field'><span>${esc(name)}</span><input data-in='${esc(key)}' value='${esc(value)}' placeholder='${esc(hint)}' autocomplete='off' spellcheck='false'></label>"
+}
+
+pub fn search(key: str, value: str, hint: str) -> str {
+    "<label class='search'>${icon("magnifying-glass")}<input data-in='${esc(key)}' value='${esc(value)}' placeholder='${esc(hint)}' aria-label='${esc(hint)}' autocomplete='off' spellcheck='false'></label>"
+}
+
+pub fn area(key: str, name: str, value: str, hint: str, lines: u64) -> str {
+    "<label class='field'><span>${esc(name)}</span><textarea data-in='${esc(key)}' rows='$lines' placeholder='${esc(hint)}'>${esc(value)}</textarea></label>"
+}
+
+/// A number on a track from `low` to `high`, and how it reads now.
+pub fn slider(key: str, name: str, low: i64, high: i64, step: i64, now: i64, text: str) -> str {
+    "<label class='field slider'><span>${esc(name)}<b>${esc(text)}</b></span><input type='range' data-in='${esc(key)}' min='$low' max='$high' step='$step' value='$now'></label>"
+}
+
+/// One choice out of a few, side by side.
+pub fn segments(key: str, options: Vec<(str, str)>, now: str) -> str {
+    let h = "<div class='segments' role='group'>"
+    for (id,text) in options { h.push(button("$key:$id","",text,Look { on:id == now })) }
+    "$h</div>"
+}
+
+/// Colours to pick from, each a name and its `#rrggbb`.
+pub fn swatches(key: str, options: Vec<(str, str)>, now: str) -> str {
+    let h = "<div class='swatches' role='group' aria-label='Color'>"
+    for (id,color) in options {
+        h.push("<button type='button' data-cmd='${esc("$key:$id")}' class='swatch' style='background:${esc(color)}' title='${esc(id)}' aria-label='${esc(id)}'${if id == now { " aria-pressed='true'" } else { "" }}></button>")
+    }
+    "$h</div>"
+}
+
+/// Any colour at all, from the browser's own picker. It sends `key` with `#rrggbb` when chosen.
+pub fn well(key: str, now: str) -> str {
+    "<label class='swatch well' title='Any color'><input type='color' data-in='${esc(key)}' value='${esc(now)}' aria-label='Any color'></label>"
+}
+
+/// One of several lines, each shown as it draws: its name, tooltip, thickness and CSS style.
+pub fn strokes(key: str, options: Vec<(str, str, f64, str)>, now: str) -> str {
+    let h = "<div class='segments strokes' role='group'>"
+    for (id,tip,thick,style) in options {
+        h.push("<button type='button' data-cmd='${esc("$key:$id")}' class='quiet' title='${esc(tip)}' aria-label='${esc(tip)}'${if id == now { " aria-pressed='true'" } else { "" }}><i style='border-top:${thick}px ${esc(style)}'></i></button>")
+    }
+    "$h</div>"
+}
+
+/// A person: their initial on their colour.
+pub fn face(name: str, letter: str, color: str) -> str {
+    "<span class='face' style='background:${esc(color)}' title='${esc(name)}'>${esc(letter)}</span>"
+}
+
+/// A person's face that does something.
+pub fn face_button(key: str, tip: str, letter: str, color: str) -> str {
+    "<button type='button' class='face' data-cmd='${esc(key)}' style='background:${esc(color)}' title='${esc(tip)}' aria-label='${esc(tip)}'>${esc(letter)}</button>"
+}
+
+/// A person in a list, with something small about them.
+pub fn person(name: str, letter: str, color: str, detail: str) -> str {
+    "<div class='person'>${face(name,letter,color)}<span class='grow'>${esc(name)}</span><small>${esc(detail)}</small></div>"
+}
+
+pub fn note(level: str, glyph: str, text: str) -> str { "<p class='note $level'>${icon(glyph)}<span>${esc(text)}</span></p>" }
+
+/// Something found, in a few words that open to the whole of it. `links` is rows to go to.
+pub fn finding(level: str, glyph: str, brief: str, fold: str, all: str, links: str) -> str {
+    "<div class='note finding ${esc(level)}'>${icon(glyph)}<div><button type='button' class='brief' data-cmd='${esc(fold)}' aria-expanded='${all != ""}'><span>${esc(brief)}</span>${icon("caret-right")}</button>${explain(all)}$links</div></div>"
+}
+
+/// An explanation, with the part after "Fix: " on a line of its own.
+pub fn explain(text: str) -> str {
+    if text == "" { return "" }
+    let parts = text.split("Fix: ")
+    let h = if parts[0].trim() == "" { "" } else { "<p>${esc(parts[0].trim())}</p>" }
+    if parts.len() > 1 { h.push("<p class='fix'><b>Fix</b> ${esc(parts[1])}</p>") }
+    h
+}
+
+/// What to do, one thing after another.
+pub fn steps(all: Vec<str>) -> str {
+    if all.is_empty() { return "" }
+    let h = "<ol class='steps'>"
+    for t in all { h.push("<li>${esc(t)}</li>") }
+    "$h</ol>"
+}
+
+test "steps are a numbered list, and none is nothing" {
+    assert steps(["Keep <one>","Stop"]) == "<ol class='steps'><li>Keep &lt;one&gt;</li><li>Stop</li></ol>" && steps([]) == ""
+}
+
+test "an explanation keeps its fix apart" {
+    assert explain("It's off. Fix: Set <it> on.") == "<p>${esc("It's off.")}</p><p class='fix'><b>Fix</b> Set &lt;it&gt; on.</p>"
+    assert explain("Off.") == "<p>Off.</p>" && explain("") == ""
+}
+
+pub fn dialog(name: str, body: str) -> str {
+    "<div class='veil' data-cmd='close'></div><div class='dialog' role='dialog' aria-label='${esc(name)}'><header><strong>${esc(name)}</strong>${button("close","x","",Look { tip:"Close" })}</header><div class='body'>$body</div></div>"
+}
+
+test "controls carry their command, their tooltip and escaped text" {
+    assert icon("copy").contains("#i-copy")
+    assert tool("undo","arrow-u-up-left","Undo","Ctrl Z",false).contains("title='Undo  Ctrl Z'")
+    assert field("link","Link","'\"","").contains("value='&#39;&quot;'")
+    assert slider("n","Size",10,100,5,50,"50%").contains("min='10' max='100' step='5' value='50'")
+    assert segments("s",[("a","A"),("b","B")],"b").contains("aria-pressed='true'")
+    assert swatches("c",[("blue","#4da3ff")],"blue").contains("c:blue")
+    assert strokes("w",[("1","Thin",1.5f64,"solid"),("2","Dashed",2.0f64,"dashed")],"2").contains("aria-pressed='true'><i style='border-top:2")
+    assert well("c","#4da3ff").contains("value='#4da3ff'")
+    assert finding("error","warning","<b>","fold:x","","").contains("aria-expanded='false'><span>&lt;b&gt;")
+    assert finding("error","warning","Brief","fold:x","Why","").contains("<p>Why</p>")
+    assert dialog("Share","").contains("role='dialog'")
+}
+
+test "a person is a face and a name, and a face can be pressed" {
+    let row = person("Ann <b>","A","#4da3ff","now")
+    assert row.contains("class='person'") && row.contains("Ann &lt;b&gt;") && row.contains("<small>now</small>")
+    let own = face_button("dialog:name","Ann","A","#4da3ff")
+    assert own.starts_with("<button type='button' class='face'") && own.contains("data-cmd='dialog:name'") && own.contains("aria-label='Ann'")
+}

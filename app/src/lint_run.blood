@@ -1,0 +1,97 @@
+namespace scope
+
+//! Execution strings: what no event reaches, and data read where it doesn't exist.
+
+priv fn is_loop(n: Node) -> bool { n.game.starts_with("For Each") || n.game.starts_with("For N Iterations") }
+
+/// Leaving a loop by this output means it has finished.
+priv fn after_loop(b: Brain, node: u64, pin: u64) -> bool { is_loop(b.nodes[node]) && std.text.lower(b.nodes[node].pins[pin].alias).contains("complete") }
+
+/// Events whose Lua keeps its data under one name, a line for each name. Everywhere else a name is one event's own.
+priv const SHARED_DATA: str = "On Custom Event|On Custom Event Global|On Custom Event Global Async
+On AI Unit Killed|On Squad Remaining Percentage
+On Area Capture Complete|On Area Capture Reset|On Area Capture Secured|On Area Capture Start
+On Area Contested End|On Area Contested Start|On Area Neutralize Reset|On Area Neutralize Start|On Area Score End|On Area Score Start|On Area Score Tick
+On Area Entered|On Area Exited
+On Area Lifetime Expired|On Area Neutralized|On Area Online
+On Bomb Carrier Killed|On Flag Carrier Killed|On Oddball Carrier Killed
+On Bomb Carrier Spotted|On Bomb Dropped|On Bomb Picked Up|On Flag Carrier Spotted|On Flag Dropped|On Flag Picked Up|On Oddball Carrier Spotted|On Oddball Dropped|On Oddball Picked Up
+On Bomb Incoming|On Flag Incoming|On Oddball Incoming
+On Bomb Reset|On Bomb Spawned|On Flag Reset|On Flag Spawned|On Oddball Reset|On Oddball Spawned
+On Custom Equipment B Used|On Custom Equipment C Used|On Custom Equipment D Used|On Custom Equipment Used|On Equipment Used
+On Flag Scored|On Oddball Score Tick
+On Generic Ball Dropped|On Generic Bomb Object Dropped|On Generic Skull Dropped|On Power Seed Dropped|On Weapon Dropped
+On Generic Ball Pickup|On Generic Bomb Object Pickup|On Generic Skull Pickup|On Power Seed Pickup|On Weapon Pickup
+On Squad Arrived|On Squad Arrived At Zone
+On Squad Spawned|On Squad Spawned With Label
+On Player Close Menu|On Player Trigger Menu|On Player Custom Input Hold|On Player Custom Input Tap
+On Player Started Sprinting|On Player Stopped Sprinting"
+
+/// What a read of an event's data gives on another event's string. Most events keep their data in
+/// one struct, and looking into a missing one is a Lua error. These keep each value by itself.
+priv fn elsewhere(event: str) -> str {
+    if event is "On Generic Zone Entered" | "On Generic Zone Exited" { return "The script stops at this node." }
+    for start in ["On Generic Zone ","On Player Close Menu","On Player Trigger Menu","On Player Custom Input","On Player Started","On Player Stopped"] {
+        if event.starts_with(start) { return "This node gets no value." }
+    }
+    if event.starts_with("On Deliverable ") || event is "On Player Killed" | "On AI Unit Killed" | "On Squad Remaining Percentage" { return "This node gets no value, or the script stops at this node." }
+    "The script stops at this node."
+}
+
+priv fn shares_data(a: str, b: str) -> bool {
+    if a == b { return true }
+    for line in SHARED_DATA.lines() { let names = line.split("|"); if names.contains(a) { return names.contains(b) } }
+    false
+}
+
+priv fn check_strings(b: Brain, l: Links, mut out: Vec<Issue>) {
+    for i in 0..b.nodes.len() {
+        let n = b.nodes[i]
+        if n.kind == "event" {
+            if !l.out[i].any({ w => b.wires[w].ty == "exec" }) { report(mut out,b,i,"","info","event-unused","This event starts nothing. Fix: Connect an action to it, or delete it.") }
+            continue
+        }
+        if n.kind != "action" { continue }
+        if event_of(b,l,i) is .Some(start) {
+            check_scope(b,l,i,start,mut out)
+            continue
+        }
+        let head = n.pins.find_index({ p => p.input && p.ty == "exec" && p.wires == 0 })
+        if head is .Some(p) {
+            report(mut out,b,i,n.pins[p].id,"error","exec-not-connected","This node never runs, and Forge cannot build the script. Fix: Connect it to an event, or delete it.")
+        } else {
+            let up = above(b,l,i)
+            // The rest of a loose string isn't a fault of its own.
+            if !up.is_empty() && b.nodes[up[up.len()-1].0].pins.any({ p => p.input && p.ty == "exec" && p.wires == 0 }) { continue }
+            report(mut out,b,i,"","error","exec-unreachable","These nodes start each other in a loop, but no event starts the loop. They never run. Fix: Remove one wire, and connect an event.")
+        }
+    }
+}
+
+/// An event's or action's outputs are locals of the Lua its string becomes.
+priv fn check_scope(b: Brain, l: Links, i: u64, start: u64, mut out: Vec<Issue>) {
+    let up = above(b,l,i)
+    for s in sources_of(b,l,i) {
+        let n = b.nodes[s]
+        // These two answer from anywhere: a brain-wide name, and the wave manager itself.
+        if s == i || (n.kind != "event" && n.kind != "action") || n.game is "Spawn Mode Object" | "On Wave Start" { continue }
+        if up.find({ x => x.0 == s }) is .Some(step) {
+            if after_loop(b,s,step.1) {
+                report(mut out,b,i,"","error","loop-value-after-loop","This node runs after the loop, when \"${n.title}\" has no current item. Fix: Save the item in a variable inside the loop, and use the variable here.")
+                beside(mut out,b,[s])
+            }
+            continue
+        }
+        let here = b.nodes[start]
+        if n.kind == "event" && shares_data(n.game,here.game) {
+            report(mut out,b,i,"","error","data-from-other-event","This node gets the data of the event that starts it, not of \"${n.title}\". Fix: Connect the wire to the event that starts this node.")
+            beside(mut out,b,[s,start])
+        } else if n.kind == "event" {
+            report(mut out,b,i,"","error","data-out-of-scope","\"${here.title}\" starts this node, but its data comes from \"${n.title}\". ${elsewhere(n.game)} Fix: Save the data in a variable when \"${n.title}\" occurs, and use the variable here.")
+            beside(mut out,b,[s,start])
+        } else {
+            report(mut out,b,i,"","error","data-out-of-scope","This node does not run after \"${n.title}\", so it gets no value from it. Fix: Save the result in a variable after \"${n.title}\", and use the variable here.")
+            beside(mut out,b,[s])
+        }
+    }
+}

@@ -1,0 +1,53 @@
+namespace scope
+
+//! Names that come from an Identifier node, and picking one that's there already.
+
+priv const CALLED: str = "w identifier value_2=Check_AI\nl on-custom-event-global-async\nw.value > l.identifier\nd declare-number-variable scope=Global\nw.value > d.identifier\n"
+
+priv fn app_with(texts: Vec<str>) -> App needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    let a = App.fresh(1)
+    a.w = 1400.0
+    a.h = 900.0
+    open_project(mut a,project_of(texts)?)
+    a
+}
+
+test "a wired Identifier node names an event, and its triggers are found in other brains" {
+    let a = provide { std.sys.Host } { app_with([CALLED,"e on-round-start\nt trigger-custom-event-global-async identifier=Check_AI\ne.exec_out > t.exec_in"])? }
+    let events = names_of(a.project,"event")
+    assert events.len() == 1 && events[0].name == "Check_AI" && events[0].uses.len() == 2
+    let l = a.project.brains[0].nodes[a.project.brains[0].find("l") ?? 9]
+    assert l.symbol == "event/global/Check_AI" && l.title.contains("Check_AI")
+    let said = provide { std.sys.Host } { said([CALLED,"e on-round-start\nt trigger-custom-event-global-async identifier=Check_AI\ne.exec_out > t.exec_in"])? }
+    assert !said.replace("event-unused","").contains("event-") && !said.contains("never")
+}
+
+test "a name worked out in play stays unknown" {
+    let a = provide { std.sys.Host } { app_with(["w dynamic-identifier\nl on-custom-event-global-async\nw.value > l.identifier"])? }
+    assert a.project.brains[0].nodes.all({ n => n.symbol == "" })
+}
+
+test "renaming changes the Identifier node, or lets go of one that something else is called by" {
+    let a = provide { std.sys.Host } { app_with(["w identifier value_2=Go\nl on-custom-event-global-async\nw.value > l.identifier",CALLED])? }
+    edit_name(mut a,"event/global/Go","name","Stop")
+    assert a.project.brains[0].nodes[0].called == "Stop" && a.project.brains[0].wires.len() == 1
+    edit_name(mut a,"event/global/Check_AI","name","Look")
+    let b = a.project.brains[1]
+    assert [ "${n.id} ${n.called}" for n in b.nodes ] == ["w Check_AI","l Look","d Check_AI"] && b.wires.len() == 1
+}
+
+test "typing a name lists the ones there are, the likeliest first" {
+    let c = provide { std.sys.Host } { open_catalog(build_catalog()?) }
+    let a = provide { std.sys.Host } { app_with(["w identifier\nl on-custom-event-global-async\nw.value > l.identifier\ng get-number-variable","t trigger-custom-event-global-async identifier=Wave\nu trigger-custom-event identifier=Alarm\nv declare-number-variable identifier=Score scope=Global"])? }
+    assert [ x.name.clone() for x in names_for(a,"w","") ] == ["Wave","Alarm"]
+    assert [ x.name.clone() for x in names_for(a,"g","") ] == ["Score"]
+    assert [ x.name.clone() for x in names_for(a,"w","AL") ] == ["Alarm"]
+    // One wired to an event and a variable can be either.
+    let both = provide { std.sys.Host } { app_with([CALLED.replace("w identifier value_2=Check_AI","w identifier"),"t trigger-custom-event-global-async identifier=Wave\nv declare-number-variable identifier=Score scope=Global\ns declare-boolean-variable identifier=Done"])? }
+    assert [ x.name.clone() for x in names_for(both,"w","") ] == ["Score","Wave"]
+    a.edit = Editor { kind:"value", key:"n:g", pin:"identifier" }
+    assert names_html(a,0.0,0.0).contains("Score")
+    run(mut a,c,"name-pick:0","")
+    let g = a.project.brains[0].nodes[a.project.brains[0].find("g") ?? 9]
+    assert g.symbol == a.project.brains[1].nodes[a.project.brains[1].find("v") ?? 9].symbol && a.edit.kind == "" && a.undo.len() == 1
+}

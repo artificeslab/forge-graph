@@ -1,0 +1,88 @@
+namespace scope
+
+//! What a bot or a list says of a project: how big it is, what's wrong with it, and that as
+//! one short post.
+
+@derive(std.Json)
+pub struct Problem {
+    level: str
+    title: str
+    /// What happens, why, and the way out.
+    text: str
+    /// The node's address, like B1:N4, its name and brain, and the link that opens it (here its id).
+    at: str = ""
+    node: str = ""
+    brain: str
+    url: str = ""
+}
+
+@derive(std.Json)
+pub struct Report {
+    name: str
+    brains: u64 = 0
+    nodes: u64 = 0
+    errors: u64 = 0
+    warnings: u64 = 0
+    /// Comments nobody has resolved.
+    comments: u64 = 0
+    /// The worst first, at most 25.
+    problems: Vec<Problem> = []
+    /// Ready to post, in Discord's markdown. The link goes under it.
+    post: str = ""
+}
+
+priv const MOST_PROBLEMS: u64 = 25
+priv const MOST_POSTED: u64 = 5
+
+/// A name from someone's script, so that it can't ping people or break the post's markdown.
+priv fn plain(name: str) -> str {
+    let s = name.clone()
+    for mark in ["`","*","_","~","|","<",">","@","[","]","\n"] { s = s.replace(mark," ") }
+    if s.len() > 60 { s = "${s[0..s.floor_char_boundary(60)]}…" }
+    s.trim()
+}
+
+pub fn report_of(p: Project) -> Report {
+    let r = Report { name:if p.name == "" { "Untitled" } else { p.name.clone() }, brains:p.brains.len() }
+    for g in 0..p.brains.len() {
+        r.nodes += p.brains[g].nodes.len()
+        r.comments += p.brains[g].comments.count({ c => c.parent == "" && !c.done })
+    }
+    for level in ["error","warning"] {
+        for g in 0..p.brains.len() {
+            let b = p.brains[g]
+            for x in b.issues {
+                if x.level != level { continue }
+                if level == "error" { r.errors += 1 } else { r.warnings += 1 }
+                if r.problems.len() >= MOST_PROBLEMS { continue }
+                let q = Problem { level:level.clone(), title:issue_brief(p,b,x), text:x.message.clone(), brain:brain_name(p,g) }
+                if b.find(x.node) is .Some(i) { q.at = address_of(g,i); q.node = b.nodes[i].title.clone(); q.url = x.node.clone() }
+                r.problems.push(q)
+            }
+        }
+    }
+    let h = "**${plain(r.name)}** · ${counted(r.brains,"brain")}, ${counted(r.nodes,"node")}\n"
+    if r.problems.is_empty() { h.push("No problems found by the checks.\n") }
+    else { h.push("${counted(r.errors,"error")}, ${counted(r.warnings,"warning")}\n") }
+    for q in r.problems[0..std.num.min(MOST_POSTED,r.problems.len())] {
+        h.push("- ${q.title}${if q.node == "" { "" } else { ": ${plain(q.node)}" }} (${plain(q.brain)})\n")
+    }
+    let more = r.errors+r.warnings
+    if more > MOST_POSTED { h.push("- and ${more-MOST_POSTED} more\n") }
+    r.post = h.trim()
+    r
+}
+
+priv fn counted(n: u64, what: str) -> str { if n == 1 { "1 $what" } else { "$n ${what}s" } }
+
+/// What someone says goes wrong, as a comment over the first brain, where people and models see it.
+pub fn add_question(mut p: Project, author: str, text: str, now: u64) {
+    if p.brains.is_empty() || text.trim() == "" { return }
+    let b = p.brains[0]
+    let all = extent(b,look_at(b),[]) ?? Rect { x:0.0, y:0.0, w:0.0, h:0.0 }
+    let said = text.trim()
+    if said.len() > 4000 { said = "${said[0..said.floor_char_boundary(4000)]}…" }
+    let by = author.trim()
+    if by.len() > 40 { by = by[0..by.floor_char_boundary(40)].clone() }
+    p.brains[0].comments.push(Comment { id:"c_question", x:all.x.to_i64(), y:all.y.to_i64()-48, author:by, color:"amber", text:said, time:now })
+}

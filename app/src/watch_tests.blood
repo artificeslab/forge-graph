@@ -1,0 +1,34 @@
+namespace scope
+
+//! Stopwatches: one for each name, whichever brains use it.
+
+priv const MAKES: str = "e on-round-start\nc create-stopwatch stopwatch_identifier=Count start_immediately=false\ne.exec_out > c.exec_in\nw identifier value_2=Count\nr restart-stopwatch\nc.exec_out > r.exec_in\nw.value > r.stopwatch_identifier"
+priv const READS: str = "n when-stopwatch-reaches-n-seconds identifier=Count time_n=20\nk kill-all-squads\nn.eventtriggered > k.exec_in\nm when-stopwatch-reaches-n-seconds identifier=Count time_n=3\ng get-elapsed-time identifier=Other"
+
+test "a stopwatch is one name in every brain, with what each node does to it" {
+    let a = provide { std.sys.Host } { app_with([MAKES,READS])? }
+    let all = names_of(a.project,"stopwatch")
+    assert [ "${n.name} ${n.place}${n.uses.len()} ${n.state()}" for n in all ] == ["Count 4 In use","Other 1 Never created"]
+    assert [ "${u.role} ${use_words(a.project.brains[u.brain],links(a.project.brains[u.brain]),u)}" for u in all[0].uses ] == ["create Created, not started","restart Restarted from 0","reach At 3 seconds: Nothing","reach At 20 seconds: Kill All Squads"]
+    assert names_of(a.project,"variable").is_empty() && names_of(a.project,"event").is_empty()
+    let titles = [ n.title.clone() for n in a.project.brains[1].nodes ]
+    assert titles[0] == "On Count Reaches 20 Seconds" && titles[3] == "Get Other Elapsed Time"
+}
+
+test "a stopwatch is renamed, placed and deleted from its tab, and undone" {
+    let c = provide { std.sys.Host } { open_catalog(build_catalog()?) }
+    let a = provide { std.sys.Host } { app_with([MAKES,READS])? }
+    run(mut a,c,"panel:stopwatches","")
+    let page = panel_html(a)
+    assert page.contains("Count") && page.contains("Never created") && !page.contains("Local to one brain")
+    let s = names_of(a.project,"stopwatch")[0].symbol.clone()
+    edit_name(mut a,s,"name","Timer")
+    let next = names_of(a.project,"stopwatch")
+    assert next[0].name == "Timer" && next[0].uses.len() == 4 && a.project.brains[0].wires.len() == 3
+    run(mut a,c,"place:pause:${next[0].symbol}","")
+    assert names_of(a.project,"stopwatch")[0].uses.any({ u => u.role == "pause" })
+    run(mut a,c,"drop-name:${next[0].symbol}","")
+    assert [ n.name.clone() for n in names_of(a.project,"stopwatch") ] == ["Other"]
+    for _ in 0..3 { undo(mut a,c) }
+    assert names_of(a.project,"stopwatch")[0].name == "Count"
+}

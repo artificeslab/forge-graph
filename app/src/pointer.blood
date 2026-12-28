@@ -1,0 +1,489 @@
+namespace scope
+
+//! The pointer. A press decides what a drag will do; moving does it from the state the drag
+//! began in; letting go makes it one step to undo.
+
+@derive(std.Json)
+pub struct Event {
+    t: str
+    x: f64 = 0.0
+    y: f64 = 0.0
+    dx: f64 = 0.0
+    dy: f64 = 0.0
+    /// 0 left, 1 middle, 2 right.
+    b: u64 = 0
+    /// How many quick clicks this makes.
+    n: u64 = 1
+    shift: bool = false
+    ctrl: bool = false
+    alt: bool = false
+    k: str = ""
+    v: str = ""
+    now: u64 = 0
+}
+
+priv fn draws(tool: str) -> bool { tool is "pen" | "highlight" | "arrow" | "box" | "ellipse" }
+
+priv fn press(mut a: App, e: Event) {
+    let was = a.menu.kind != "" || a.finder.open
+    a.menu = Menu {}
+    // With the tool that opened it still in hand, a press beside an editor only closes it.
+    let writing = a.edit.kind == "mark" && a.tool == "text" || a.edit.kind == "comment" && a.tool == "comment"
+    if a.edit.kind != "" && a.edit.kind != "comment" { finish_edit(mut a) }
+    if a.edit.kind == "comment" { a.edit = Editor {} }
+    // After the editor, whose words go where the finder was.
+    a.finder = Finder {}
+    if was || a.dialog != "" { a.dialog = ""; a.stale = true }
+    let s = look_at(a.project.brains[a.at])
+    let h = hit(a,s,e.x,e.y)
+    a.drag = Drag { sx:e.x, sy:e.y, x:a.gx(e.x), y:a.gy(e.y), key:h.key.clone(), before:a.sel.clone() }
+    if e.b != 0 || a.space || a.tool == "hand" { a.drag.kind = "pan"; return }
+    if a.w > 900.0 && map_box(a).has(e.x,e.y) && a.project.brains[a.at].nodes.len() > 1 { a.drag.kind = "map"; map_to(mut a,e); return }
+    if writing { a.stale = true; return }
+    // What a tool has just made can be shaped, and a comment read, without putting it down.
+    if a.tool == "tie" && h.kind is "turn" | "spread" || a.tool == "comment" && h.kind == "comment" { press_thing(mut a,h,e); return }
+    if a.tool == "cut" || a.tool == "tie" { hold(mut a); a.drag.kind = a.tool.clone(); return }
+    if a.tool == "erase" { hold(mut a); a.drag.kind = "erase"; erase_at(mut a,e.x,e.y); return }
+    if a.tool == "frame" { a.drag.kind = "frame"; return }
+    if a.tool == "comment" { start_comment(mut a,h,e); return }
+    if draws(a.tool) { a.drag.kind = "ink"; a.drag.points = [a.drag.x.to_i64(),a.drag.y.to_i64()]; return }
+    if a.tool == "text" {
+        let id = new_id(mut a,"m")
+        a.finder.x = a.drag.x
+        a.finder.y = a.drag.y
+        a.edit = Editor { kind:"mark", key:"m:$id" }
+        a.stale = true
+        return
+    }
+    if e.n == 2 && double(mut a,h,e) { return }
+    press_thing(mut a,h,e)
+}
+
+priv fn press_thing(mut a: App, h: Hit, e: Event) {
+    a.stale = true
+    match h.kind {
+        "" => {
+            if !e.shift { a.sel.clear() }
+            a.drag.kind = "box"
+        }
+        "pin" => press_pin(mut a,h,e)
+        "value" => {
+            let q = a.project.brains[a.at].nodes[h.node].pins[h.pin].clone()
+            if e.shift { pick(mut a,h.key,true); return }
+            if q.editor == "Boolean" {
+                let id = a.project.brains[a.at].nodes[h.node].id.clone()
+                set_value(mut a,id,q.id,flipped(q))
+                return
+            }
+            pick(mut a,h.key,false)
+            a.edit = editor_of(q,h.key)
+        }
+        "edge" => { pick(mut a,h.key,false); hold(mut a); a.drag.kind = "resize" }
+        "turn" | "spread" => { hold(mut a); a.drag.kind = h.kind.clone() }
+        "note" => { pick(mut a,h.key,e.shift); hold(mut a); a.drag.kind = "move" }
+        "wire" => {
+            if e.alt {
+                let before = here(a)
+                remove_keys(mut a.project.brains[a.at],[h.key.clone()])
+                commit(mut a,before,"Disconnect")
+                return
+            }
+            pick(mut a,h.key,e.shift)
+        }
+        _ => {
+            // Pressing part of a selection keeps it, so the whole of it can be dragged.
+            let held = a.picked(h.key)
+            if e.shift { pick(mut a,h.key,true) } else if !held { pick(mut a,h.key,false) } else { a.drag.only = true }
+            if h.kind != "comment" { hold(mut a); a.drag.kind = "move" }
+        }
+    }
+}
+
+priv fn pick(mut a: App, key: str, more: bool) {
+    a.stale = true
+    if !more { a.sel = [key.clone()]; return }
+    if a.sel.contains(key) { a.sel.retain({ k => k != key }) } else { a.sel.push(key.clone()) }
+}
+
+/// Take hold of a pin: a new wire from it, or the wire already in it.
+priv fn press_pin(mut a: App, h: Hit, e: Event) {
+    let q = a.project.brains[a.at].nodes[h.node].pins[h.pin].clone()
+    let id = a.project.brains[a.at].nodes[h.node].id.clone()
+    if e.alt {
+        let before = here(a)
+        a.project.brains[a.at].wires.retain({ w => !(q.input && w.target == id && w.input == q.id) && !(!q.input && w.source == id && w.output == q.id) })
+        drop_idle_ties(mut a.project.brains[a.at])
+        commit(mut a,before,"Disconnect")
+        return
+    }
+    hold(mut a)
+    a.drag.kind = "wire"
+    a.drag.node = move id
+    a.drag.pin = q.id.clone()
+    a.drag.input = q.input
+    if !q.input || q.wires == 0 { return }
+    // Picking a wire up by its end leaves the other end in place.
+    let found = a.project.brains[a.at].wires.find_index({ w => w.target == a.drag.node && w.input == q.id })
+    let .Some(i) = found else { return }
+    a.drag.key = "w:${a.project.brains[a.at].wires[i].key()}"
+    a.drag.node = a.project.brains[a.at].wires[i].source.clone()
+    a.drag.pin = a.project.brains[a.at].wires[i].output.clone()
+    a.drag.input = false
+    let _ = a.project.brains[a.at].wires.try_remove(i)
+    settle(mut a.project.brains[a.at])
+}
+
+/// A double click opens what it lands on. False when it's an ordinary press.
+priv fn double(mut a: App, h: Hit, e: Event) -> bool {
+    a.stale = true
+    let at = a.at
+    match h.kind {
+        "" => open_finder(mut a,e.x,e.y)
+        "wire" => {
+            let b = a.project.brains[at]
+            let (_,dx,dy) = nearest(curves(b,look_at(b),h.node),a.gx(e.x),a.gy(e.y))
+            add_tie(mut a,[h.node],a.gx(e.x),a.gy(e.y),eighth(dx,dy))
+        }
+        "tie" => { a.sel = [h.key.clone()]; delete_selection(mut a) }
+        "note" => a.edit = Editor { kind:"note", key:h.key.clone(), text:a.project.brains[at].nodes[h.node].note.clone() }
+        "frame" => a.edit = Editor { kind:"frame", key:h.key.clone(), text:a.project.brains[at].frames[h.node].title.clone() }
+        "bar" => a.edit = Editor { kind:"group", key:h.key.clone(), text:a.project.brains[at].groups[h.node].name.clone() }
+        "group" => { let id = a.project.brains[at].groups[h.node].id.clone(); toggle_group(mut a,id) }
+        "mark" => {
+            if a.project.brains[at].marks[h.node].kind != "text" { return false }
+            a.edit = Editor { kind:"mark", key:h.key.clone(), text:a.project.brains[at].marks[h.node].text.clone() }
+        }
+        _ => return false
+    }
+    true
+}
+
+priv fn open_finder(mut a: App, x: f64, y: f64) {
+    a.finder = Finder { open:true, x:a.gx(x), y:a.gy(y) }
+    a.menu = Menu {}
+    a.stale = true
+}
+
+priv fn start_comment(mut a: App, h: Hit, e: Event) {
+    a.finder.x = a.gx(e.x)
+    a.finder.y = a.gy(e.y)
+    a.edit = Editor { kind:"comment", key:if h.kind is "node" | "value" | "pin" | "note" { h.key.clone() } else { "" } }
+    a.sel.clear()
+    a.stale = true
+}
+
+priv fn map_to(mut a: App, e: Event) {
+    let b = a.project.brains[a.at]
+    let s = look_at(b)
+    let r = map_box(a)
+    let w = map_world(a,b,s)
+    let k = std.num.min((r.w-12.0)/w.w,(r.h-12.0)/w.h)
+    let cam = a.camera()
+    let x = w.x+(e.x-(r.x+(r.w-w.w*k)/2.0))/k
+    let y = w.y+(e.y-(r.y+(r.h-w.h*k)/2.0))/k
+    a.cameras[a.at] = Camera { x:x-a.w/cam.z/2.0, y:y-a.h/cam.z/2.0, z:cam.z }
+}
+
+priv fn moved(mut a: App, e: Event) {
+    let (lx,ly) = (a.mx,a.my)
+    a.mx = e.x
+    a.my = e.y
+    if a.drag.kind == "" { hover(mut a,e); return }
+    if !a.drag.moved {
+        // A press isn't a drag until it has gone somewhere.
+        if std.f64.abs(e.x-a.drag.sx)+std.f64.abs(e.y-a.drag.sy) < 4.0 && a.drag.kind != "ink" { return }
+        a.drag.moved = true
+        a.stale = true
+    }
+    let x = a.gx(e.x)
+    let y = a.gy(e.y)
+    match a.drag.kind {
+        "pan" => { let c = a.camera(); a.cameras[a.at] = Camera { x:c.x-(e.x-lx)/c.z, y:c.y-(e.y-ly)/c.z, z:c.z } }
+        "map" => map_to(mut a,e)
+        "box" => box_select(mut a,x,y,e.shift)
+        "move" => { let _ = move_selection(mut a,x,y,true) }
+        "resize" => {
+            rewind(mut a)
+            if a.project.brains[a.at].frames.find_index({ f => "f:${f.id}" == a.drag.key }) is .Some(i) {
+                a.project.brains[a.at].frames[i].width = std.num.max(snap(a.project.brains[a.at].frames[i].width+(x-a.drag.x).to_i64()),96)
+                a.project.brains[a.at].frames[i].height = std.num.max(snap(a.project.brains[a.at].frames[i].height+(y-a.drag.y).to_i64()),64)
+            }
+        }
+        "wire" => {
+            a.hot_pin = ""
+            a.hot = ""
+            let b = a.project.brains[a.at]
+            let s = look_at(b)
+            if pin_at(b,s,x,y,std.num.max(16.0,14.0/a.camera().z)) is .Some((n,p)) {
+                if takes(a,b.nodes[n],p) { a.hot_pin = pin_key(b.nodes[n],p) }
+            }
+        }
+        "ink" => draw_on(mut a,x,y,e.shift)
+        "erase" => erase_at(mut a,e.x,e.y)
+        "cut" => cut_across(mut a,x,y)
+        "turn" | "spread" => shape_tie(mut a,x,y)
+        _ => {}
+    }
+}
+
+priv fn hover(mut a: App, e: Event) {
+    let s = look_at(a.project.brains[a.at])
+    let h = hit(a,s,e.x,e.y)
+    a.hot = h.key.clone()
+    a.hot_pin = match h.kind {
+        "pin" => pin_key(a.project.brains[a.at].nodes[h.node],h.pin)
+        "value" => "value ${pin_key(a.project.brains[a.at].nodes[h.node],h.pin)}"
+        _ => ""
+    }
+}
+
+priv fn draw_on(mut a: App, x: f64, y: f64, straight: bool) {
+    let (u,v) = (x.to_i64(),y.to_i64())
+    if a.tool == "pen" || a.tool == "highlight" {
+        if straight { a.drag.points.truncate(2); a.drag.points.push(u); a.drag.points.push(v); return }
+        let n = a.drag.points.len()
+        let dx = (a.drag.points[n-2]-u).to_f64()
+        let dy = (a.drag.points[n-1]-v).to_f64()
+        if (dx*dx+dy*dy)*a.camera().z*a.camera().z >= 6.0 && n < 8000 { a.drag.points.push(u); a.drag.points.push(v) }
+        return
+    }
+    if straight {
+        // Shift makes a square, a circle, or an arrow at a right or half-right angle.
+        let dx = u-a.drag.points[0]
+        let dy = v-a.drag.points[1]
+        let side = std.num.max(std.i64.abs(dx),std.i64.abs(dy))
+        if a.tool == "arrow" && std.i64.abs(dx) > std.i64.abs(dy)*2 { v = a.drag.points[1] }
+        else if a.tool == "arrow" && std.i64.abs(dy) > std.i64.abs(dx)*2 { u = a.drag.points[0] }
+        else { u = a.drag.points[0]+(if dx < 0 { -side } else { side }); v = a.drag.points[1]+(if dy < 0 { -side } else { side }) }
+    }
+    a.drag.points.truncate(2)
+    a.drag.points.push(u)
+    a.drag.points.push(v)
+}
+
+priv fn erase_at(mut a: App, sx: f64, sy: f64) {
+    let x = a.gx(sx)
+    let y = a.gy(sy)
+    let room = 10.0/a.camera().z
+    a.project.brains[a.at].marks.retain({ m => !on_mark(m,x,y,room) })
+}
+
+/// Everything a stroke from the drag's start crosses goes, shown as it happens.
+priv fn cut_across(mut a: App, x: f64, y: f64) {
+    rewind(mut a)
+    let keys = Vec.new<str>()
+    for i in crossed(a,x,y) { keys.push("w:${a.project.brains[a.at].wires[i.0].key()}") }
+    if keys.is_empty() { return }
+    remove_keys(mut a.project.brains[a.at],keys)
+    settle(mut a.project.brains[a.at])
+}
+
+/// A picked tie's knob turns it; its grips space its wires.
+priv fn shape_tie(mut a: App, x: f64, y: f64) {
+    rewind(mut a)
+    let b = a.project.brains[a.at]
+    let .Some(i) = b.ties.find_index({ t => "t:${t.id}" == a.drag.key }) else { return }
+    let c = look_at(b).cables[i]
+    let (dx,dy) = (x-c.x,y-c.y)
+    if a.drag.kind == "turn" { a.project.brains[a.at].ties[i].angle = eighth(dx,dy); return }
+    if c.seats.len() < 2 { return }
+    let reach = std.f64.abs(dy*c.dx-dx*c.dy)-4.0-6.0/a.camera().z
+    a.project.brains[a.at].ties[i].spacing = std.f64.floor(std.num.clamp(reach*2.0/(c.seats.len()-1).to_f64(),2.0,40.0)*2.0+0.5)/2.0
+}
+
+priv fn crossed(a: App, x: f64, y: f64) -> Vec<(u64, f64, f64)> {
+    let b = a.project.brains[a.at]
+    let s = look_at(b)
+    let out = Vec.new<(u64, f64, f64)>()
+    for i in 0..b.wires.len() {
+        if !s.ends[i].drawn { continue }
+        if crossing(curves(b,s,i),a.drag.x,a.drag.y,x,y) is .Some((u,v)) { out.push((i,u,v)) }
+    }
+    out
+}
+
+priv fn box_select(mut a: App, x: f64, y: f64, more: bool) {
+    let b = a.project.brains[a.at]
+    let s = look_at(b)
+    let r = span(a.drag.x,a.drag.y,x,y)
+    let next = if more { a.drag.before.clone() } else { Vec.new<str>() }
+    let found = Vec.new<str>()
+    for i in 0..b.nodes.len() { if s.folded[i].is_none() && r.meets(node_rect(b.nodes[i])) { found.push("n:${b.nodes[i].id}") } }
+    for g in 0..b.groups.len() { if if b.groups[g].collapsed { r.meets(s.boxes[g]) } else { r.holds(s.boxes[g]) } { found.push("g:${b.groups[g].id}") } }
+    for f in b.frames { if r.holds(frame_rect(f)) { found.push("f:${f.id}") } }
+    for m in b.marks { if r.meets(mark_rect(m)) { found.push("m:${m.id}") } }
+    for t in b.ties { if r.has(t.x.to_f64(),t.y.to_f64()) { found.push("t:${t.id}") } }
+    for k in found { if !next.contains(k) { next.push(k.clone()) } }
+    a.sel = move next
+    a.stale = true
+}
+
+/// Move the selection from where it was when the drag began. It follows the pointer until
+/// it's let go: then nodes land on the grid, by the one that was grabbed, so the others keep
+/// their distance to it. Says how far it went.
+priv fn move_selection(mut a: App, x: f64, y: f64, free: bool) -> (i64, i64) {
+    rewind(mut a)
+    let dx = std.f64.floor(x-a.drag.x+0.5).to_i64()
+    let dy = std.f64.floor(y-a.drag.y+0.5).to_i64()
+    let at = a.at
+    if !free && a.drag.key.starts_with("n:") {
+        if a.project.brains[at].find(a.drag.key[2..a.drag.key.len()].clone()) is .Some(i) {
+            dx = snap(a.project.brains[at].nodes[i].x+dx)-a.project.brains[at].nodes[i].x
+            dy = snap(a.project.brains[at].nodes[i].y+dy)-a.project.brains[at].nodes[i].y
+        }
+    } else if !free && !a.drag.key.starts_with("m:") && !a.drag.key.starts_with("t:") { dx = snap(dx); dy = snap(dy) }
+    shift(mut a.project.brains[at],a.sel,dx,dy)
+    (dx,dy)
+}
+
+/// Move these, with what they carry.
+priv fn shift(mut to: Brain, keys: Vec<str>, dx: i64, dy: i64) {
+    let nodes = Set.new<str>()
+    let marks = Set.new<str>()
+    let b = to.clone()
+    for k in keys { if k.starts_with("n:") { let _ = nodes.insert(k[2..k.len()].clone()) } }
+    for k in keys { if k.starts_with("m:") { let _ = marks.insert(k[2..k.len()].clone()) } }
+    for g in b.groups { if keys.contains("g:${g.id}") { for n in g.nodes { let _ = nodes.insert(n.clone()) } } }
+    // A frame carries what's inside it.
+    for f in b.frames {
+        if !keys.contains("f:${f.id}") { continue }
+        for i in 0..b.nodes.len() { if frame_rect(f).holds(node_rect(b.nodes[i])) { let _ = nodes.insert(b.nodes[i].id.clone()) } }
+        for m in b.marks { if frame_rect(f).holds(mark_rect(m)) { let _ = marks.insert(m.id.clone()) } }
+    }
+    for i in 0..b.nodes.len() { if nodes.contains(b.nodes[i].id) { to.nodes[i].x += dx; to.nodes[i].y += dy } }
+    for i in 0..b.marks.len() {
+        if !marks.contains(b.marks[i].id) { continue }
+        for j in 0..b.marks[i].points.len() { to.marks[i].points[j] += if j%2 == 0 { dx } else { dy } }
+    }
+    for i in 0..b.frames.len() { if keys.contains("f:${b.frames[i].id}") { to.frames[i].x += dx; to.frames[i].y += dy } }
+    for i in 0..b.groups.len() { if keys.contains("g:${b.groups[i].id}") { to.groups[i].x += dx; to.groups[i].y += dy } }
+    // A tie follows when both ends of a wire through it do.
+    for i in 0..b.ties.len() {
+        let rides = keys.contains("t:${b.ties[i].id}") || b.wires.any({ w => w.via.contains(b.ties[i].id) && nodes.contains(w.source) && nodes.contains(w.target) })
+        if rides { to.ties[i].x += dx; to.ties[i].y += dy }
+    }
+}
+
+priv fn release(mut a: App, e: Event) {
+    let d = std.mem.replace(mut a.drag,Drag {})
+    a.stale = true
+    let x = a.gx(e.x)
+    let y = a.gy(e.y)
+    match d.kind {
+        "pan" => { if !d.moved && e.b == 2 { open_menu(mut a,e) } }
+        "move" => {
+            if d.moved {
+                a.drag = d.clone()
+                let (gx,gy) = move_selection(mut a,x,y,true)
+                let (nx,ny) = if e.alt { (gx,gy) } else { move_selection(mut a,x,y,false) }
+                a.drag = Drag {}
+                let keys = a.sel.clone()
+                glide_from(mut a.motion,move keys,(gx-nx).to_f64(),(gy-ny).to_f64())
+                commit_drag(mut a,"Move")
+            } else {
+                a.base.clear()
+                if d.only && !e.shift { a.sel = [d.key.clone()] }
+            }
+        }
+        "resize" => commit_drag(mut a,"Resize")
+        "turn" => commit_drag(mut a,"Turn tie")
+        "spread" => commit_drag(mut a,"Space tie")
+        "erase" => commit_drag(mut a,"Erase")
+        "cut" => { if d.moved { commit_drag(mut a,"Cut") }; a.base.clear() }
+        "tie" => {
+            a.base.clear()
+            a.drag = d.clone()
+            let over = crossed(a,x,y)
+            a.drag = Drag {}
+            let u: f64 = 0.0
+            let v: f64 = 0.0
+            for (_,p,q) in over { u += p; v += q }
+            let n = std.num.max(over.len(),1).to_f64()
+            // The band lies along the line drawn; its bundle runs across it, the way the wires go.
+            let b = a.project.brains[a.at]
+            let s = look_at(b)
+            let (fx,fy) = (0.0f64,0.0f64)
+            for (i,p,q) in over { let (_,dx,dy) = nearest(curves(b,s,i),p,q); fx += dx; fy += dy }
+            let (cx,cy) = (d.y-y,x-d.x)
+            if cx*fx+cy*fy < 0.0 { cx = -cx; cy = -cy }
+            add_tie(mut a,[i.0 for i in over],u/n,v/n,eighth(cx,cy))
+        }
+        "frame" => {
+            let r = span(d.x,d.y,x,y)
+            if r.w < 40.0 || r.h < 30.0 { return }
+            let before = here(a)
+            let id = new_id(mut a,"f")
+            a.project.brains[a.at].frames.push(Frame { id:id.clone(), x:snap(r.x.to_i64()), y:snap(r.y.to_i64()), width:snap(r.w.to_i64()), height:snap(r.h.to_i64()) })
+            a.sel = ["f:$id"]
+            a.edit = Editor { kind:"frame", key:"f:$id" }
+            commit(mut a,before,"Frame")
+        }
+        "ink" => {
+            if d.points.len() < 4 { return }
+            let before = here(a)
+            let id = new_id(mut a,"m")
+            a.project.brains[a.at].marks.push(drawn(a,id,a.tool,d.points))
+            commit(mut a,before,"Draw")
+        }
+        "wire" => drop_wire(mut a,d,x,y)
+        _ => {}
+    }
+}
+
+/// Let go of a wire: on a pin, on a node's best pin, or on nothing, where search opens with
+/// only the nodes it could go to.
+priv fn drop_wire(mut a: App, d: Drag, x: f64, y: f64) {
+    a.hot_pin = ""
+    let old: Option<Brain> = if a.base.is_empty() { .None } else { (try unpack_brain(a.base)).ok() }
+    a.base.clear()
+    let .Some(was) = old else { return }
+    let before = contents_of(was)
+    if !d.moved { a.project.brains[a.at] = was; return }
+    let at = a.at
+    let b = a.project.brains[at].clone()
+    let s = look_at(b)
+    let .Some(i) = b.find(d.node) else { return }
+    let .Some(j) = b.nodes[i].pin(d.pin,d.input) else { return }
+    let target = pin_at(b,s,x,y,std.num.max(16.0,14.0/a.camera().z))
+    if target.is_none() {
+        for n in 0..b.nodes.len() {
+            if s.folded[n].is_some() || n == i || !node_rect(b.nodes[n]).has(x,y) { continue }
+            if best_pin(b.nodes[n],b.nodes[i].pins[j].ty,!d.input) is .Some(p) { target = .Some((n,p)) } else { say(mut a,"Nothing there takes ${words(b.nodes[i].pins[j].ty)}") }
+        }
+    }
+    if target is .Some((n,p)) {
+        let why = if d.input { join_pins(mut a.project.brains[at],n,p,i,j) } else { join_pins(mut a.project.brains[at],i,j,n,p) }
+        if why != "" && n != i { say(mut a,why) }
+        commit(mut a,before,"Connect")
+        return
+    }
+    if d.key.starts_with("w:") { commit(mut a,before,"Disconnect"); return }
+    for n in 0..b.nodes.len() { if s.folded[n].is_none() && node_rect(b.nodes[n]).has(x,y) { return } }
+    a.finder = Finder { open:true, x, y, node:d.node.clone(), pin:d.pin.clone(), input:d.input }
+}
+
+priv fn open_menu(mut a: App, e: Event) {
+    let s = look_at(a.project.brains[a.at])
+    let h = hit(a,s,e.x,e.y)
+    let kind = match h.kind { "" => "canvas", "pin" | "value" | "note" => "node", "bar" => "group", "edge" => "frame", _ => h.kind.clone() }
+    if h.key != "" && !a.picked(h.key) { a.sel = [h.key.clone()] }
+    a.finder.x = a.gx(e.x)
+    a.finder.y = a.gy(e.y)
+    a.menu = Menu { kind, x:e.x, y:e.y }
+}
+
+priv fn cancel_drag(mut a: App) {
+    rewind(mut a)
+    a.base.clear()
+    a.drag = Drag {}
+    a.hot_pin = ""
+    a.stale = true
+}
+
+/// Zoom about a point on the screen.
+priv fn zoom_at(mut a: App, x: f64, y: f64, by: f64) {
+    let c = a.camera()
+    let z = std.num.clamp(c.z*by,0.03,3.0)
+    a.cameras[a.at] = Camera { x:c.x+x/c.z-x/z, y:c.y+y/c.z-y/z, z }
+    a.turned = true
+}

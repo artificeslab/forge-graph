@@ -1,0 +1,169 @@
+namespace scope
+
+//! What fixes are made of: a node's type changed under its wires, a node put in between, and the
+//! small groups of nodes some of Halo's bugs need.
+
+/// A node of its own, no longer named by the project's list of variables and events.
+priv fn unbind(mut n: Node) { n.variable = ""; n.event = "" }
+
+priv fn put_value(mut n: Node, pin: str, value: str) -> bool {
+    let .Some(j) = n.pin(pin,true) else { return false }
+    n.pins[j].value = value.clone()
+    true
+}
+
+/// 0 or off, by what the input holds.
+priv fn start_value(mut n: Node, pin: str) -> bool {
+    let .Some(j) = n.pin(pin,true) else { return false }
+    let value = match n.pins[j].ty { "number" => "0", "boolean" => "false", _ => return false }
+    n.pins[j].value = value
+    true
+}
+
+priv fn name_it(mut n: Node, name: str, reach: str) {
+    for q in mut n.pins { if q.input && q.ty == "identifier" { q.value = name.clone() } else if q.ty == "scope" && reach != "" { q.value = reach.clone() } }
+}
+
+/// A new node of a type, and its number.
+priv fn add_here(mut a: App, c: Catalog, g: u64, def: str, x: i64, y: i64) -> u64 {
+    let n = blank(c,new_id(mut a,"n"),def)
+    n.x = snap(x)
+    n.y = snap(y)
+    a.project.brains[g].nodes.push(move n)
+    a.project.brains[g].nodes.len()-1
+}
+
+/// Join two nodes by id and pin id.
+priv fn join_ids(mut b: Brain, from: str, out: str, to: str, into: str) -> bool {
+    let .Some(i) = b.find(from) else { return false }
+    let .Some(j) = b.find(to) else { return false }
+    let .Some(o) = b.nodes[i].pin(out,false) else { return false }
+    let .Some(q) = b.nodes[j].pin(into,true) else { return false }
+    join_pins(mut b,i,o,j,q) == ""
+}
+
+priv fn wire_into(b: Brain, node: str, pin: str) -> Option<Wire> { b.wires.find({ w => w.target == node && w.input == pin }) }
+priv fn exec_of(n: Node, input: bool) -> str { if n.pins.find_index({ q => q.input == input && q.ty == "exec" }) is .Some(j) { n.pins[j].id.clone() } else { "" } }
+
+/// Change a node's type. Wires and values go to the pins Halo gives the same name, or to the one
+/// `renames` says; a wire with nowhere to go is let go. False when one was.
+priv fn retype(mut b: Brain, c: Catalog, i: u64, def: str, renames: Vec<(str, str)>) -> bool {
+    if c.find(def).is_none() { return false }
+    let old = b.nodes[i].clone()
+    unbind(mut old)
+    let n = blank(c,old.id,def)
+    n.x = old.x
+    n.y = old.y
+    n.note = old.note.clone()
+    n.tone = old.tone.clone()
+    let to = Map.new<str,str>()
+    for q in old.pins {
+        let name = q.alias.clone()
+        for (from,into) in renames { if from == q.alias { name = into.clone() } }
+        let .Some(k) = n.pins.find_index({ y => y.input == q.input && (if q.ty == "exec" { y.ty == "exec" } else { y.ty != "exec" && y.alias == name }) }) else { continue }
+        to.insert("${q.input}/${q.id}",n.pins[k].id.clone())
+        if q.input { n.pins[k].value = q.value.clone() }
+    }
+    let whole = true
+    let kept = Vec.new<Wire>()
+    for w in b.wires {
+        let x = w.clone()
+        if w.source == old.id { let .Some(pin) = to.lookup("false/${w.output}") else { whole = false; continue }; x.output = pin }
+        if w.target == old.id { let .Some(pin) = to.lookup("true/${w.input}") else { whole = false; continue }; x.input = pin }
+        kept.push(x)
+    }
+    b.wires = kept
+    b.nodes[i] = move n
+    drop_idle_ties(mut b)
+    whole
+}
+
+/// Send everything an output feeds through a node of one input and one output.
+priv fn put_after(mut a: App, c: Catalog, g: u64, n: Node, pin: str, def: str, set: Vec<(str, str)>) -> bool {
+    let k = add_here(mut a,c,g,def,n.x+n.w+64,n.y+n.h+32)
+    for (q,v) in set { let _ = put_value(mut a.project.brains[g].nodes[k],q,v) }
+    let id = a.project.brains[g].nodes[k].id.clone()
+    let .Some(o) = a.project.brains[g].nodes[k].pins.find_index({ q => !q.input }) else { return false }
+    let out = a.project.brains[g].nodes[k].pins[o].id.clone()
+    for w in a.project.brains[g].wires.clone() {
+        if w.source != n.id || w.output != pin || a.project.brains[g].find(w.target) is .Some(t) && a.project.brains[g].nodes[t].def == def { continue }
+        if !join_ids(mut a.project.brains[g],id,out,w.target,w.input) { return false }
+    }
+    join_ids(mut a.project.brains[g],n.id,pin,id,"vector")
+}
+
+/// Get Is Dead and a Branch before a node, so a dead player is passed over.
+priv fn skip_dead(mut a: App, c: Catalog, g: u64, n: Node) -> bool {
+    let b = a.project.brains[g].clone()
+    let into = exec_of(n,true)
+    let .Some(j) = n.pins.find_index({ q => q.input && q.ty == "object" && q.wires > 0 }) else { return false }
+    let .Some(who) = wire_into(b,n.id,n.pins[j].id) else { return false }
+    let .Some(from) = wire_into(b,n.id,into) else { return false }
+    let k = add_here(mut a,c,g,"branch",n.x-280,n.y)
+    let d = add_here(mut a,c,g,"get-is-dead",n.x-520,n.y+140)
+    let (branch,dead) = (a.project.brains[g].nodes[k].id.clone(),a.project.brains[g].nodes[d].id.clone())
+    join_ids(mut a.project.brains[g],from.source,from.output,branch,"exec_in") && join_ids(mut a.project.brains[g],who.source,who.output,dead,"object")
+        && join_ids(mut a.project.brains[g],dead,"is_dead",branch,"condition") && join_ids(mut a.project.brains[g],branch,"if_false",n.id,into)
+}
+
+/// On Round Start turns a nav marker on, as the game turns them all off.
+priv fn show_each_round(mut a: App, c: Catalog, g: u64, n: Node, source: str, output: str) -> bool {
+    let e = add_here(mut a,c,g,"on-round-start",n.x,n.y+n.h+64)
+    let s = add_here(mut a,c,g,"set-nav-marker-enabled",n.x+280,n.y+n.h+64)
+    let _ = put_value(mut a.project.brains[g].nodes[s],"enabled","true")
+    let (start,show) = (a.project.brains[g].nodes[e].id.clone(),a.project.brains[g].nodes[s].id.clone())
+    join_ids(mut a.project.brains[g],start,"exec_out",show,"exec_in") && join_ids(mut a.project.brains[g],source,output,show,"nav_marker")
+}
+
+/// A name nothing in the project has.
+priv fn free_name(p: Project, want: str) -> str {
+    let taken = Set.new<str>()
+    for b in p.brains { for n in b.nodes { if n.symbol != "" { let _ = taken.insert(symbol_name(n.symbol)) } } }
+    if !taken.contains(want) { return want.clone() }
+    let k: u64 = 2
+    while taken.contains("$want $k") { k += 1 }
+    "$want $k"
+}
+
+/// A Menu Item made once, in a variable, and read wherever it was wired.
+priv fn keep_one_item(mut a: App, c: Catalog, g: u64, n: Node) -> bool {
+    let name = free_name(a.project,"Menu Item")
+    let all = [w.clone() for w in a.project.brains[g].wires if w.source == n.id]
+    let d = add_here(mut a,c,g,"declare-menu-item-variable",n.x,n.y+n.h+48)
+    name_it(mut a.project.brains[g].nodes[d],name,"Global")
+    let declare = a.project.brains[g].nodes[d].id.clone()
+    for i in 0..all.len() {
+        let k = add_here(mut a,c,g,"get-menu-item-variable",n.x+n.w+64,n.y+i.to_i64()*128)
+        name_it(mut a.project.brains[g].nodes[k],name,"Global")
+        let get = a.project.brains[g].nodes[k].id.clone()
+        if !join_ids(mut a.project.brains[g],get,"value",all[i].target,all[i].input) { return false }
+    }
+    join_ids(mut a.project.brains[g],n.id,"menu_item",declare,"initial_value")
+}
+
+/// One of an event that the game runs once a script, and a custom event that tells the rest. Each
+/// place listens to that one: the player comes as its Object and a menu's slot as its Number.
+priv fn share_event(mut a: App, c: Catalog, g: u64, n: Node, near: Vec<(u64, u64)>) -> bool {
+    let uses = near.clone()
+    if a.project.brains[g].find(n.id) is .Some(i) { uses.push((g,i)) }
+    let name = free_name(a.project,"All ${n.name}")
+    let hub = add_here(mut a,c,g,n.def,n.x,n.y-240)
+    let t = add_here(mut a,c,g,"trigger-custom-event-global-async",n.x+280,n.y-240)
+    name_it(mut a.project.brains[g].nodes[t],name,"")
+    let (event,trigger) = (a.project.brains[g].nodes[hub].clone(),a.project.brains[g].nodes[t].id.clone())
+    if !join_ids(mut a.project.brains[g],event.id,exec_of(event,false),trigger,"exec_in") { return false }
+    let _ = join_ids(mut a.project.brains[g],event.id,"player",trigger,"object")
+    let _ = join_ids(mut a.project.brains[g],event.id,"menu_index",trigger,"number")
+    for (h,i) in uses {
+        let was = a.project.brains[h].nodes[i].clone()
+        let menus = [w.clone() for w in a.project.brains[h].wires if w.source == was.id && w.output == "menu"]
+        let _ = retype(mut a.project.brains[h],c,i,"on-custom-event-global-async",[("Player","Object"),("Menu Index","Number")])
+        name_it(mut a.project.brains[h].nodes[i],name,"")
+        if menus.is_empty() { continue }
+        let k = add_here(mut a,c,h,"get-last-menu-for-player",was.x+280,was.y+160)
+        let last = a.project.brains[h].nodes[k].id.clone()
+        let _ = join_ids(mut a.project.brains[h],was.id,"object",last,"player")
+        for w in menus { let _ = join_ids(mut a.project.brains[h],last,"menu",w.target,w.input) }
+    }
+    true
+}

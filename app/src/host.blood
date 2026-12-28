@@ -1,0 +1,154 @@
+namespace scope
+
+//! What the browser page calls. The app and the catalogue stay in the program's memory between
+//! calls: a list of events goes in, and everything to show that's new comes out.
+
+pub struct Shown {
+    pub ops: Vec<f64> = []
+    /// The canvas's words, one a line.
+    pub words: str = ""
+    /// The parts of the page that have changed, by name, as JSON. Empty when none has.
+    pub parts: str = ""
+    /// A JSON list of what only the page can do.
+    pub acts: str = "[]"
+    pub cursor: str = "default"
+}
+
+/// The app at work, and what the page already shows.
+pub struct Desk {
+    app: App
+    catalog: Catalog
+    shown: Map<str,u64>
+}
+
+/// A new, empty app; or the one packed in `state`, if there is one. The seed keeps two people's
+/// ids apart.
+pub fn sit_down(seed: u64, state: [u8], catalog: [u8]) -> Desk {
+    let a = if state.len == 0 { App.fresh(seed) } else { (try unpack_app(state)).ok() ?? App.fresh(seed) }
+    a.stale = true
+    a.flying = false
+    Desk { app:a, catalog:open_catalog(catalog), shown:Map.new<str,u64>() }
+}
+
+/// Everything, for the page to start again from if this program ever stops.
+pub fn pack_up(d: Desk) -> Vec<u8> {
+    let v = Vec.new<u8>()
+    d.app.pack(mut v.items)
+    v
+}
+
+priv fn unpack_app(bytes: [u8]) -> App fails { std.Malformed, bind.TooLarge } {
+    let r = bind.reader(bytes)?
+    let a: App = bind.Pack.unpack(bytes,mut r)?
+    a
+}
+
+pub fn advance(mut d: Desk, events: [u8], file: [u8]) -> Shown {
+    let list = std.json.decode<Vec<Event>>(std.text.from_utf8_slice(events) ?? "") ?? []
+    for i in 0..list.len() {
+        let e = list[i]
+        // Only drawing needs every point the pointer went through.
+        if e.t == "move" && i+1 < list.len() && list[i+1].t == "move" && !(d.app.drag.kind is "ink" | "erase" | "cut" | "tie") { continue }
+        match e.t {
+            "frame" => { if e.now > 0 { d.app.now = e.now }; tick(mut d.app.motion,e.x); drift(mut d.app) }
+            "load" => take_file(mut d.app,d.catalog,file,e)
+            _ => step(mut d.app,d.catalog,e)
+        }
+    }
+    stir(mut d.app,d.catalog)
+    if d.app.turned && (d.app.edit.kind != "" || d.app.finder.open) { d.app.stale = true }
+    let out = Shown {}
+    if d.app.stale {
+        let at = d.app.at
+        if at < d.app.project.brains.len() { dress(mut d.app.project.brains[at],d.catalog) }
+        out.parts = fresh_parts(mut d.shown,parts(d.app,d.catalog))
+    } else if d.app.turned { out.parts = fresh_parts(mut d.shown,[("zoom",zoom_html(d.app)),("thread",thread_html(d.app))]) }
+    d.app.stale = false
+    d.app.turned = false
+    let pen = paint(mut d.app)
+    out.acts = "[${std.text.join(d.app.acts,",")}]"
+    d.app.acts.clear()
+    out.words = std.text.join(pen.words,"\n")
+    out.cursor = cursor(d.app)
+    out.ops = pen.ops
+    out
+}
+
+/// What the page stores so a refresh carries on from here: where this person is looking, and
+/// their project when it has changed. A shared one is on the server.
+pub fn keep(mut d: Desk) -> (str, str) {
+    let k = d.app.camera()
+    let name = std.json.encode(d.app.me.name)
+    if d.app.project.brains.is_empty() { return ("{\"me\":$name}","") }
+    let place = "{\"me\":$name,\"at\":${d.app.at},\"camera\":[${k.x},${k.y},${k.z}],\"panel\":${std.json.encode(d.app.panel)},\"wide\":${d.app.side.wide.to_i64()}}"
+    if d.app.room != "" || !d.app.unsaved { return (place,"") }
+    d.app.unsaved = false
+    (place,save(d.app.project))
+}
+
+/// Open the bytes the page read: a kept session, a project, or a game file named `e.k`.
+priv fn take_file(mut a: App, c: Catalog, file: [u8], e: Event) {
+    if a.busy == "" { a.source = "" }
+    a.busy = ""
+    a.stale = true
+    let kept = std.json.Value.Null
+    if e.v == "kept" { kept = (try std.json.Value.parse(std.text.from_utf8_slice(file) ?? "")).ok() ?? .Null }
+    if kept.get_view("me") is .Some(m) { if a.me.name == "" { a.me.name = m.as_str() ?? "" } }
+    if e.v == "kept" && kept.get_view("project").is_none() { look_again(mut a,kept); return }
+    let loaded = if kept.get_view("project") is .Some(doc) { try load(std.bytes.of_str(doc.encode()),c) } else { try load(file,c) }
+    let .Ok(p) = loaded else { say(mut a,"Not a Forge project, map or mode"); return }
+    if p.brains.is_empty() { say(mut a,"No scripts in this file"); return }
+    if p.name == "" { p.name = e.k.clone() }
+    leave(mut a)
+    open_project(mut a,move p)
+    if e.v == "kept" { look_again(mut a,kept) } else if e.v != "" { enter(mut a,e.v); if a.me.name == "" && a.dialog == "" { a.dialog = "name" } }
+}
+
+/// Look where this person last was.
+priv fn look_again(mut a: App, kept: std.json.Value) {
+    if a.project.brains.is_empty() || kept.get_view("at").is_none() { return }
+    a.panel = read(kept,"panel")
+    if a.panel != "" && !is_tab(a.panel) { a.panel = "issues" }
+    if a.panel != "" { a.side.last = a.panel.clone() }
+    if (kept.get("wide") ?? .Null).as_f64() is .Some(w) { a.side.wide = std.num.clamp(w,240.0,640.0) }
+    let at = (kept.get("at") ?? .Null).as_u64() ?? 0
+    if at < a.project.brains.len() { a.at = at }
+    if kept.get_view("camera") is .Some(k) && k.len() == 3 {
+        let n = [(k.at(i) ?? .Null).as_f64() ?? 1.0 for i in 0..3]
+        a.cameras[a.at] = Camera { x:n[0], y:n[1], z:std.num.clamp(n[2],0.05,3.0) }
+        a.fitted[a.at] = true
+    }
+}
+
+priv fn parts(a: App, c: Catalog) -> Vec<(str, str)> {
+    [
+        ("top",top_html(a)),("tools",tools_html(a)),("style",style_html(a)),("zoom",zoom_html(a)),("panel",panel_html(a)),("inspector",inspector_html(a,c)),
+        ("thread",thread_html(a)),("edit",edit_html(a,c)),("finder",finder_html(a,c)),("menu",menu_html(a)),("welcome",welcome_html(a)),
+        ("hint",hint_html(a)),("dialog",dialog_html(a))
+    ]
+}
+
+/// The parts the page doesn't already show.
+priv fn fresh_parts(mut shown: Map<str,u64>, all: Vec<(str, str)>) -> str {
+    let o = std.json.object()
+    let any = false
+    for (name,html) in all {
+        let mark = std.hash.xxh64(html,1)
+        if shown.lookup(name) == .Some(mark) { continue }
+        shown.insert(name.clone(),mark)
+        o.push(name,text_value(html))
+        any = true
+    }
+    if any { o.finish().encode() } else { "" }
+}
+
+priv fn cursor(a: App) -> str {
+    if a.drag.kind == "pan" { return "grabbing" }
+    if a.space || a.tool == "hand" { return "grab" }
+    if a.drag.kind == "move" { return "move" }
+    if a.drag.kind == "resize" || a.hot.starts_with("r:") { return "nwse-resize" }
+    if a.tool == "text" { return "text" }
+    if a.tool != "select" || a.drag.kind == "wire" { return "crosshair" }
+    if a.hot_pin != "" { return "crosshair" }
+    if a.hot != "" { "pointer" } else { "default" }
+}

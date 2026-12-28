@@ -1,0 +1,82 @@
+namespace scope
+
+//! Zooming as something with weight. What the wheel or the fingers ask for is caught up with
+//! over a few frames, and a pinch that ends on the move coasts on and slows down. A browser
+//! doesn't say when the fingers lift, so a pinch has ended once it's quiet.
+
+@derive(bind.Pack)
+pub struct Drift {
+    /// How much zoom there's still to do, as a natural log, and the point it's about.
+    left: f64 = 0.0
+    x: f64 = 0.0
+    y: f64 = 0.0
+    /// What the fingers did since the last frame, their speed a second, and the seconds since.
+    fresh: f64 = 0.0
+    speed: f64 = 0.0
+    quiet: f64 = 0.0
+}
+
+/// How quickly it catches up, and how long a coast lasts, in seconds to a third of what's left.
+priv const CATCH: f64 = 0.028
+priv const COAST: f64 = 0.2
+priv const LIFTED: f64 = 0.045
+/// Slower than this a second is a pinch that stopped, and doesn't coast.
+priv const STILL: f64 = 0.35
+priv const FASTEST: f64 = 9.0
+
+/// A trackpad gives 100 for each e-fold the fingers spread; this goes further than they do.
+priv const PINCH: f64 = 0.017
+priv const NOTCH: f64 = 0.0022
+
+priv fn wheel(mut a: App, e: Event) {
+    if e.ctrl || e.b == 0 {
+        let pinched = e.ctrl && e.b == 1
+        zoom_by(mut a,e.x,e.y,if pinched { -std.num.clamp(e.dy,-120.0,120.0)*PINCH } else { -std.num.clamp(e.dy,-240.0,240.0)*NOTCH },pinched)
+    } else {
+        a.motion.zoom = Drift {}
+        let k = a.camera()
+        a.cameras[a.at] = Camera { x:k.x+e.dx/k.z, y:k.y+e.dy/k.z, z:k.z }
+        a.turned = true
+    }
+}
+
+/// Zoom by a natural log about a point on the screen, over the next frames.
+priv fn zoom_by(mut a: App, x: f64, y: f64, by: f64, pinched: bool) {
+    if a.motion.calm { zoom_at(mut a,x,y,std.f64.exp(by)); return }
+    // Turning back is felt at once, not after what was left has been done.
+    if by*(a.motion.zoom.left+a.motion.zoom.speed) < 0.0 { a.motion.zoom.left = 0.0; a.motion.zoom.speed = 0.0 }
+    a.motion.zoom.x = x
+    a.motion.zoom.y = y
+    a.motion.zoom.left += by
+    if pinched { a.motion.zoom.fresh += by } else { a.motion.zoom.speed = 0.0 }
+    ask(mut a,"frame","")
+}
+
+/// Move the zoom on by a frame, and ask for the next while there's more.
+pub fn drift(mut a: App) {
+    let z = a.motion.zoom
+    let t = a.motion.lapse
+    if a.project.brains.is_empty() || (z.left == 0.0 && z.speed == 0.0 && z.fresh == 0.0) { return }
+    let next = Drift { left:z.left, x:z.x, y:z.y, speed:z.speed, quiet:z.quiet+t }
+    if z.fresh != 0.0 {
+        let now = std.num.clamp(z.fresh/std.num.max(next.quiet,0.008),-FASTEST,FASTEST)
+        next.speed = if z.speed == 0.0 { now*0.5 } else { z.speed*0.6+now*0.4 }
+        next.quiet = 0.0
+    } else if next.quiet > LIFTED && z.speed != 0.0 {
+        if std.f64.abs(z.speed) < STILL { next.speed = 0.0 }
+        else {
+            let slowed = z.speed*std.f64.exp(-t/COAST)
+            next.left += (z.speed-slowed)*COAST
+            next.speed = slowed
+        }
+    }
+    let step = next.left*(1.0-std.f64.exp(-t/CATCH))
+    if std.f64.abs(next.left) < 0.0005 { step = next.left }
+    next.left -= step
+    let was = a.camera().z
+    if step != 0.0 { zoom_at(mut a,z.x,z.y,std.f64.exp(step)) }
+    // Nothing is left to do at the closest and the furthest.
+    if step != 0.0 && a.camera().z == was { next = Drift {} }
+    if next.left != 0.0 || next.speed != 0.0 { ask(mut a,"frame","") }
+    a.motion.zoom = next
+}

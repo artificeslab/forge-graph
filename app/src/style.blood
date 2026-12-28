@@ -1,0 +1,98 @@
+namespace scope
+
+//! How drawn things look: colour, line, fill and letters. The bar over the tools sets what
+//! the next one gets (`brush:`); a picked one's panel sets its own (`style:`).
+
+/// What the drawing tools draw with.
+@derive(bind.Pack)
+pub struct Brush {
+    color: str = "blue"
+    /// How heavy, 0 to 3, for lines and for the highlighter.
+    line: u64 = 1
+    marker: u64 = 1
+    /// How big letters are, 0 to 4.
+    letters: u64 = 1
+    light: bool = false
+    dash: str = ""
+    fill: str = ""
+}
+
+priv const LINES: [i64; 4] = [2,3,6,10]
+priv const MARKERS: [i64; 4] = [10,18,30,48]
+/// Letters are six times this high.
+priv const LETTERS: [i64; 5] = [2,3,5,9,16]
+
+priv fn sizes(kind: str) -> Vec<i64> { match kind { "highlight" => [n for n in MARKERS], "text" => [n for n in LETTERS], _ => [n for n in LINES] } }
+
+/// A new mark, as the brush has it.
+priv fn drawn(a: App, id: str, kind: str, points: Vec<i64>) -> Mark {
+    let at = match kind { "highlight" => a.brush.marker, "text" => a.brush.letters, _ => a.brush.line }
+    let shape = kind is "box" | "ellipse"
+    Mark {
+        id: id.clone(), kind: kind.clone(), color: a.brush.color.clone(), size: sizes(kind)[at], points: points.clone(), author: a.me.name.clone()
+        light: kind == "text" && a.brush.light
+        dash: if shape || kind is "pen" | "arrow" { a.brush.dash.clone() } else { "" }
+        fill: if shape { a.brush.fill.clone() } else { "" }
+    }
+}
+
+/// Set one thing about a mark, as `line:2`.
+priv fn restyle(mut m: Mark, what: str, to: str) {
+    match what {
+        "color" => m.color = to.clone()
+        "size" => { let all = sizes(m.kind); let i = std.text.parse_u64(to) ?? 1; if i < all.len() { m.size = all[i] } }
+        "dash" => { if m.kind is "box" | "ellipse" | "pen" | "arrow" { m.dash = to.clone() } }
+        "fill" => { if m.kind is "box" | "ellipse" { m.fill = to.clone() } }
+        "weight" => { if m.kind == "text" { m.light = to == "light" } }
+        _ => {}
+    }
+}
+
+/// `brush:` and `style:` commands.
+priv fn set_style(mut a: App, picked: bool, rest: str) {
+    let what = rest.split(":").get_cloned(0) ?? ""
+    let to = tail(rest)
+    if !picked {
+        match what {
+            "color" => a.brush.color = to
+            "size" => {
+                let i = std.num.min(std.text.parse_u64(to) ?? 1,4)
+                match a.tool { "highlight" => a.brush.marker = std.num.min(i,3), "text" => a.brush.letters = i, _ => a.brush.line = std.num.min(i,3) }
+            }
+            "dash" => a.brush.dash = to
+            "fill" => a.brush.fill = to
+            "weight" => a.brush.light = to == "light"
+            _ => {}
+        }
+        return
+    }
+    if what == "color" { recolor(mut a,to); return }
+    let before = here(a)
+    let at = a.at
+    for i in 0..a.project.brains[at].marks.len() { if a.sel.contains("m:${a.project.brains[at].marks[i].id}") { restyle(mut a.project.brains[at].marks[i],what,to) } }
+    commit(mut a,before,"Style")
+}
+
+/// The controls for one kind of mark, showing how `m` looks.
+priv fn style_controls(key: str, m: Mark) -> str {
+    let h = kit.swatches("$key:color",palette(),m.color)
+    h.push(kit.well("$key:color",hex_text(ink_color(m.color))))
+    let all = sizes(m.kind)
+    let now = ""
+    for i in 0..all.len() { if all[i] == m.size { now = "$i" } }
+    if m.kind == "text" {
+        h.push(kit.segments("$key:size",[("0","S"),("1","M"),("2","L"),("3","XL"),("4","2XL")],now))
+        h.push(kit.segments("$key:weight",[("light","Regular"),("bold","Bold")],if m.light { "light" } else { "bold" }))
+        return h
+    }
+    h.push(kit.strokes("$key:size",[("0","Thin",1.5f64,"solid"),("1","Medium",3.0f64,"solid"),("2","Thick",5.0f64,"solid"),("3","Heavy",8.0f64,"solid")],now))
+    if m.kind != "highlight" { h.push(kit.strokes("$key:dash",[("","Solid",2.0f64,"solid"),("dash","Dashed",2.0f64,"dashed"),("dot","Dotted",3.0f64,"dotted")],m.dash)) }
+    if m.kind is "box" | "ellipse" { h.push(kit.segments("$key:fill",[("none","Clear"),("","Tint"),("solid","Solid")],m.fill)) }
+    h
+}
+
+/// The bar over the tools while one that draws is in hand.
+priv fn style_html(a: App) -> str {
+    if a.project.brains.is_empty() || !(draws(a.tool) || a.tool == "text") { return "" }
+    "<div class='panel bar style'>${style_controls("brush",drawn(a,"",a.tool,[]))}</div>"
+}

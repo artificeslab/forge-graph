@@ -1,0 +1,14 @@
+namespace scope
+
+//! The catalogue the page is built with: the game's nodes, what each pin's type takes, and the
+//! names of the objects Forge places.
+
+pub fn build_catalog() -> Vec<u8> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    let types = std.sys.Fs.read_text("data/types.json")?
+    let c = read_catalog(std.sys.Fs.read_text("data/nodes.json")?.replace("\"nodes\": [","\"types\":$types,\"nodes\": ["))?
+    let list = std.json.Value.parse(std.sys.Fs.read_text("data/objects.json")?) ?? .Null
+    if list is .Object { keys, values } {
+        for i in 0..keys.len() { if values[i] is .Str { value } { c.objects.insert(keys[i].clone(),value.clone()) } }
+    }
+    pack_catalog(c)
+}

@@ -1,0 +1,22 @@
+namespace scope
+
+//! What a type looks like: one of the game's own icons, by
+//! its number in the game artwork's `icons/`.
+
+pub const TYPE_ICONS: [(str, str); 38] = [
+    ("string","430"), ("identifier","97"), ("vector3","434"), ("object","499"), ("generic_item","499")
+    ("object_list","421"), ("any_list","421"), ("generic_list","418"), ("team","531"), ("trait","34")
+    ("trait_list","34"), ("squad","532"), ("squad_list","532"), ("squad_definition","532"), ("squad_overrides","532")
+    ("nav_marker","607"), ("nav_marker_icon","607"), ("nav_marker_icon_advanced","607"), ("weapon_type","515"), ("base_weapon_type","515")
+    ("variant_weapon_type","515"), ("vehicle_type","514"), ("grenade_type","504"), ("equipment_type","334"), ("skull","511")
+    ("area_monitor","579"), ("menu","412"), ("menu_item","412"), ("ui_message","530"), ("message_template","530")
+    ("wave","446"), ("wave_manager","446"), ("wave_options","446"), ("medal","572"), ("sound","575")
+    ("voiceover","575"), ("music_track","575"), ("audio_loop","575")
+]
+
+/// "" when the type has none, which draws as a dot.
+pub fn type_icon(holds: str) -> str {
+    let ty = holds.replace("-","_")
+    for (name,icon) in TYPE_ICONS { if name == ty { return icon.clone() } }
+    ""
+}

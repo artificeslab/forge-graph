@@ -1,0 +1,69 @@
+namespace scope
+
+//! Everything round the canvas, made of the kit's parts.
+
+priv fn hint(tip: str) -> kit.Look { kit.Look { tip:tip.clone() } }
+
+/// File and brain on the left; people, sharing and the model on the right.
+priv fn top_html(a: App) -> str {
+    let some = !a.project.brains.is_empty()
+    let h = "<div class='panel bar left'>${kit.button("menu:file","list","",hint("File"))}"
+    if some {
+        let title = if a.project.name == "" { "Graph" } else { a.project.name.clone() }
+        h.push("<span class='title'>${kit.esc(title)}</span>")
+        h.push(kit.button("menu:brain","brain",brain_name(a.project,a.at),hint("Switch brain")))
+        h.push("<hr>")
+        h.push(kit.button("undo","arrow-u-up-left","",kit.Look { tip:if a.undo.is_empty() { "Undo" } else { "Undo ${std.text.lower(a.undo[a.undo.len()-1].label)}" }, keys:"Ctrl Z", off:a.undo.is_empty() }))
+        h.push(kit.button("redo","arrow-u-up-right","",kit.Look { tip:"Redo", keys:"Ctrl Y", off:a.redo.is_empty() }))
+    }
+    h.push("</div>")
+    if !some { return h }
+    h.push("<div class='panel bar right'>")
+    if a.room != "" {
+        h.push("<span class='faces'>${kit.face_button("dialog:name",if a.me.name == "" { "Your name" } else { "${a.me.name} (you)" },initial(a.me.name),hex_text(ink_color(a.me.color)))}")
+        for q in a.peers { h.push(kit.face(q.name,if q.model { "✦" } else { initial(q.name) },hex_text(ink_color(q.color)))) }
+        h.push("</span>")
+    }
+    if some {
+        h.push(kit.button("dialog:share","share-network","Share",kit.Look { on:a.room != "" }))
+        h.push(kit.button("ask","sparkle","Ask",kit.Look { tip:"Ask a model about this", style:"primary" }))
+    }
+    "$h</div>"
+}
+
+priv fn tools_html(a: App) -> str {
+    if a.project.brains.is_empty() { return "" }
+    let h = "<div class='panel bar tools'>"
+    for (id,glyph,tip,keys) in [
+        ("select","cursor","Select","V"),("hand","hand","Pan","H"),("cut","scissors","Cut wires","X"),("tie","align-center-vertical","Tie wires","T"),("",  "","",""),
+        ("comment","chat-circle","Comment","C"),("pen","pen-nib","Pen","P"),("highlight","highlighter","Highlighter","M"),("arrow","arrow-up-right","Arrow","A"),
+        ("box","rectangle","Box","B"),("ellipse","circle","Ellipse","O"),("text","text-t","Text","Shift T"),("frame","frame-corners","Frame","F"),("erase","eraser","Eraser","R")
+    ] {
+        if id == "" { h.push("<hr>"); continue }
+        h.push(kit.tool("tool:$id",glyph,tip,keys,a.tool == id))
+    }
+    h.push("<hr>${kit.button("add-mid","plus","Node",kit.Look { tip:"Add node", keys:"Tab" })}</div>")
+    h
+}
+
+priv fn zoom_html(a: App) -> str {
+    if a.project.brains.is_empty() { return "" }
+    let z = (a.camera().z*100.0+0.5).to_i64()
+    "<div class='panel bar zoom'>${kit.tool("zoom-out","minus","Zoom out","-",false)}${kit.button("zoom-100","","$z%",kit.Look { tip:"Actual size", keys:"0" })}${kit.tool("zoom-in","plus","Zoom in","+",false)}<hr>${kit.tool("fit","corners-out","Fit","1",false)}</div>"
+}
+
+priv fn level_glyph(level: str) -> str { match level { "error" => "x-circle", "warning" => "warning", _ => "info" } }
+priv fn level_tone(level: str) -> str { match level { "error" => "#ff6b6b", "warning" => "#f5b83d", _ => "#7fb4ff" } }
+priv fn level_order(level: str) -> u64 { match level { "error" => 0, "warning" => 1, _ => 2 } }
+
+priv fn ago(now: u64, then: u64) -> str {
+    if then == 0 || now < then { return "now" }
+    let s = (now-then)/1000
+    if s < 60 { "now" } else if s < 3600 { "${s/60} min" } else if s < 86400 { "${s/3600} h" } else { "${s/86400} d" }
+}
+
+/// A brain's name, with its number when another has the same.
+priv fn brain_name(p: Project, g: u64) -> str {
+    let name = p.brains[g].name
+    if p.brains.count({ b => b.name == name }) > 1 { "$name (B${g+1})" } else { name.clone() }
+}

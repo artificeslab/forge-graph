@@ -1,0 +1,458 @@
+namespace scope
+
+//! Logic that's there more than once and could be one custom event. It has to be a change that
+//! can really be made, so what each rule asks is what the game does with one:
+//!
+//! - A trigger runs the event's string there and then goes on (Trigger Custom Event is a call),
+//!   so a piece from the middle of a string will do.
+//! - An event is given one Object, one Number and one Object List, worked out at the trigger.
+//!   Copies may differ in those and in nothing else.
+//! - Values of the string around a piece have to be given to it, and none can come back.
+
+/// An action on its string: what it is, whatever an event could give it, and what comes next.
+priv struct Stage { at: Place, token: u64, next: Option<u64> }
+
+/// The same steps in several places: each one's first, and how many follow on from it.
+priv struct Copies { starts: Vec<u64>, count: u64 }
+
+/// Something given to the event: the type, the input it's for and what each copy gives.
+priv struct Given {
+    ty: str
+    name: str
+    each: Vec<u64>
+    /// The input in each copy, and all that take it in the first: node, then pin.
+    spots: Vec<(u64, u64)>
+    also: Vec<(u64, u64)>
+}
+
+/// One loop or custom event in the place of copies, and how many fewer nodes that takes.
+priv struct Merge { copies: Copies, blocks: Vec<Vec<u64>>, saved: u64, given: Vec<Given> }
+
+/// Fewer than this isn't worth telling.
+priv const LEAST_SAVED: u64 = 5
+priv const LEAST_NODES: u64 = 3
+priv const LEAST_ACTIONS: u64 = 2
+priv const GIVABLE: [str; 3] = ["object","number","object_list"]
+
+priv fn stir_in(h: u64, text: str) -> u64 { std.hash.xxh64(text,h) }
+
+/// The type an event would give this input as, or "" when it can't.
+priv fn givable(b: Brain, l: Links, node: u64, pin: u64) -> str {
+    let q = b.nodes[node].pins[pin]
+    // Some inputs are read before play, when no event has run.
+    if q.property || q.reads != "" { return "" }
+    let ty = if feed(b,l,node,pin) is .Some(w) { b.wires[w].ty.clone() } else { q.ty.clone() }
+    if one_of(GIVABLE,ty) && compatible(ty,q.ty) { ty } else { "" }
+}
+
+/// Leaving by this output goes on with the string; by any other, into a part of its own.
+priv fn goes_on(b: Brain, node: u64, pin: u64) -> bool { b.nodes[node].pins[pin].alias == "ActionComplete" || after_loop(b,node,pin) }
+
+/// Where an action's string goes: each output that's wired, in the node's order, and to what.
+priv fn ways_out(b: Brain, l: Links, node: u64) -> Vec<(u64, u64)> {
+    let out = Vec.new<(u64, u64)>()
+    for j in 0..b.nodes[node].pins.len() {
+        if b.nodes[node].pins[j].input || b.nodes[node].pins[j].ty != "exec" { continue }
+        if l.out[node].find({ w => b.wires[w].out == j }) is .Some(w) { out.push((j,b.wires[w].to)) }
+    }
+    out
+}
+
+/// What an action or a value is, without what an event could give it.
+priv fn outline(b: Brain, l: Links, node: u64, deep: u64) -> u64 {
+    let n = b.nodes[node]
+    let h = stir_in(stir_in(7,n.def),n.symbol)
+    // A brain's own nav markers are out of the others' reach.
+    if n.game is "Get NavMarker" | "Declare NavMarker" { h = stir_in(h,b.id) }
+    if deep > 12 { return h }
+    for j in 0..n.pins.len() {
+        let q = n.pins[j]
+        if !q.input || q.ty == "exec" { continue }
+        if givable(b,l,node,j) != "" { h = stir_in(h,"given"); continue }
+        if feed(b,l,node,j) is .Some(w) {
+            h = stir_in(h,b.nodes[b.wires[w].from].pins[b.wires[w].out].id)
+            h = h.wrapping_mul(31).wrapping_add(if b.nodes[b.wires[w].from].kind == "data" { outline(b,l,b.wires[w].from,deep+1) } else { stir_in(3,b.nodes[b.wires[w].from].def) })
+        } else { h = stir_in(h,"=${q.value}") }
+    }
+    h
+}
+
+/// Put the string that starts at `node` in the list, and all that branches off it. Gives its
+/// first step, and what it is as a whole.
+priv fn read_string(b: Brain, l: Links, brain: u64, node: u64, base: u64, mut steps: Vec<Stage>, mut seen: Vec<bool>) -> (Option<u64>, u64) {
+    let first: Option<u64> = .None
+    let last: Option<u64> = .None
+    let whole: u64 = 11
+    let at: Option<u64> = .Some(node)
+    while at is .Some(i) {
+        if seen[i] { break }
+        seen[i] = true
+        let token = outline(b,l,i,0) ^ base
+        let next: Option<u64> = .None
+        for (pin,to) in ways_out(b,l,i) {
+            if goes_on(b,i,pin) { next = .Some(to); continue }
+            let (_,inside) = read_string(b,l,brain,to,base,mut steps,mut seen)
+            token = stir_in(token,b.nodes[i].pins[pin].id).wrapping_add(inside.wrapping_mul(1099511628211))
+        }
+        let k = steps.len()
+        steps.push(Stage { at:Place { brain, node:i }, token, next:.None })
+        if last is .Some(p) { steps[p].next = .Some(k) } else { first = .Some(k) }
+        last = .Some(k)
+        whole = whole.wrapping_mul(1099511628211) ^ token
+        at = next
+    }
+    (first,whole)
+}
+
+/// Every action of a copy: its steps in order, each with what branches off it.
+priv fn actions_of(p: Project, s: Survey, steps: Vec<Stage>, start: u64, count: u64) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    let at: Option<u64> = .Some(start)
+    let brain = steps[start].at.brain
+    let b = p.brains[brain]
+    for _ in 0..count {
+        let .Some(k) = at else { break }
+        let stack: Vec<u64> = [steps[k].at.node]
+        let top = true
+        while stack.try_pop() is .Some(i) {
+            if out.contains(i) { continue }
+            out.push(i)
+            for (pin,to) in ways_out(b,s.links[brain],i) { if !(top && goes_on(b,i,pin)) { stack.push(to) } }
+            top = false
+        }
+        at = steps[k].next
+    }
+    out
+}
+
+/// What feeds an input, exactly, and whether that comes from the string around the copy.
+priv fn sign(b: Brain, l: Links, inside: Vec<u64>, node: u64, pin: u64, deep: u64) -> (u64, bool) {
+    let .Some(w) = feed(b,l,node,pin) else { return (stir_in(5,b.nodes[node].pins[pin].value),false) }
+    let i = b.wires[w].from
+    let out = b.nodes[i].pins[b.wires[w].out].id.clone()
+    if b.nodes[i].kind != "data" {
+        if inside.find_index({ x => x == i }) is .Some(k) { return (stir_in(k+100,out),false) }
+        return (stir_in(stir_in(9,"${b.id}/${b.nodes[i].id}"),out),true)
+    }
+    let h = stir_in(stir_in(stir_in(13,b.nodes[i].def),b.nodes[i].symbol),out)
+    let around = false
+    if deep > 12 { return (h,true) }
+    for j in 0..b.nodes[i].pins.len() {
+        if !b.nodes[i].pins[j].input { continue }
+        let (x,far) = sign(b,l,inside,i,j,deep+1)
+        h = h.wrapping_mul(31) ^ x
+        around = around || far
+    }
+    (h,around)
+}
+
+/// The value is the same whenever it's read: typed in, one of the map's objects, or an output of
+/// an event or an action.
+priv fn is_fixed(b: Brain, l: Links, node: u64, pin: u64) -> bool {
+    let .Some(w) = feed(b,l,node,pin) else { return true }
+    b.nodes[b.wires[w].from].kind != "data" || b.nodes[b.wires[w].from].def == "object-reference"
+}
+
+/// See that the copies agree on an input, or that an event can be given what they don't.
+priv fn agree(p: Project, s: Survey, inside: Vec<Vec<u64>>, homes: Vec<u64>, spots: Vec<(u64, u64)>, first: bool, deep: u64, mut given: Vec<Given>) -> bool {
+    let each = Vec.new<u64>()
+    let around = false
+    for c in 0..spots.len() {
+        let (h,far) = sign(p.brains[homes[c]],s.links[homes[c]],inside[c],spots[c].0,spots[c].1,0)
+        each.push(h)
+        around = around || far
+    }
+    if !around && each.all({ h => h == each[0] }) { return true }
+    // The less that's given the better, so look first for what differs further up.
+    let from = Vec.new<(u64, u64)>()
+    for c in 0..spots.len() { if feed(p.brains[homes[c]],s.links[homes[c]],spots[c].0,spots[c].1) is .Some(w) { from.push((p.brains[homes[c]].wires[w].from,p.brains[homes[c]].wires[w].out)) } }
+    let n = p.brains[homes[0]].nodes[spots[0].0]
+    if deep < 12 && from.len() == spots.len() {
+        let m = p.brains[homes[0]].nodes[from[0].0]
+        // A value something else reads too can't be made to come from the event.
+        let alike = m.kind == "data" && readers_of(p.brains[homes[0]],s.links[homes[0]],from[0].0).all({ r => inside[0].contains(r) })
+        for c in 0..from.len() { let o = p.brains[homes[c]].nodes[from[c].0]; if o.def != m.def || o.symbol != m.symbol || from[c].1 != from[0].1 { alike = false } }
+        if alike {
+            let more = given.clone()
+            let fine = true
+            for j in 0..m.pins.len() { if m.pins[j].input && !agree(p,s,inside,homes,[(x.0,j) for x in from],first,deep+1,mut more) { fine = false; break } }
+            if fine { given = more; return true }
+        }
+    }
+    let ty = givable(p.brains[homes[0]],s.links[homes[0]],spots[0].0,spots[0].1)
+    if ty == "" { return false }
+    for c in 0..spots.len() {
+        if givable(p.brains[homes[c]],s.links[homes[c]],spots[c].0,spots[c].1) != ty { return false }
+        // Read at the trigger, a value could still be another by the time it was used.
+        if !first && !is_fixed(p.brains[homes[c]],s.links[homes[c]],spots[c].0,spots[c].1) { return false }
+    }
+    if given.find_index({ g => g.ty == ty }) is .Some(k) {
+        if given[k].each != each { return false }
+        given[k].also.push(spots[0])
+        return true
+    }
+    given.push(Given { ty, name:pin_name(n.pins[spots[0].1]), each, spots:spots.clone(), also:[spots[0]] })
+    true
+}
+
+/// The nodes one copy would take with it: its actions, and the values only they read. What is
+/// given to the event stays, on the trigger.
+priv fn block_of(p: Project, s: Survey, brain: u64, inside: Vec<u64>, given: Vec<Given>, copy: u64) -> Vec<u64> {
+    let b = p.brains[brain]
+    let l = s.links[brain]
+    let seen = Vec.new<u64>()
+    let stack = Vec.new<u64>()
+    for i in inside { stack.push(i) }
+    while stack.try_pop() is .Some(i) {
+        for j in 0..b.nodes[i].pins.len() {
+            let .Some(w) = feed(b,l,i,j) else { continue }
+            let from = b.wires[w].from
+            if b.nodes[i].pins[j].ty == "exec" || b.nodes[from].kind != "data" || seen.contains(from) { continue }
+            if !given.is_empty() { let (h,_) = sign(b,l,inside,i,j,0); if given.any({ g => g.each[copy] == h }) { continue } }
+            if !readers_of(b,l,from).all({ r => inside.contains(r) }) { continue }
+            seen.push(from)
+            stack.push(from)
+        }
+    }
+    let all = inside.clone()
+    all.append_move(move seen)
+    all
+}
+
+/// Nothing after a copy reads a value made in it.
+priv fn keeps_to_itself(b: Brain, l: Links, inside: Vec<u64>) -> bool {
+    inside.all({ i => l.out[i].all({ w => b.wires[w].ty == "exec" || readers_of(b,l,b.wires[w].to).all({ r => inside.contains(r) }) }) })
+}
+
+/// The one event these copies could be, if they could.
+priv fn merge(p: Project, s: Survey, steps: Vec<Stage>, starts: Vec<u64>, count: u64, taken: Vec<Vec<bool>>) -> Option<Merge> {
+    let kept = Vec.new<u64>()
+    let homes = Vec.new<u64>()
+    let inside = Vec.new<Vec<u64>>()
+    for start in starts {
+        let home = steps[start].at.brain
+        let all = actions_of(p,s,steps,start,count)
+        if all.any({ i => taken[home][i] }) || !keeps_to_itself(p.brains[home],s.links[home],all) { continue }
+        let over = false
+        for c in 0..kept.len() { if homes[c] == home && all.any({ i => inside[c].contains(i) }) { over = true } }
+        if over { continue }
+        kept.push(start)
+        homes.push(home)
+        inside.push(all)
+    }
+    if kept.len() < 2 || inside[0].len() < LEAST_ACTIONS || inside.any({ x => x.len() != inside[0].len() }) { return .None }
+    let given = Vec.new<Given>()
+    for k in 0..inside[0].len() {
+        let n = p.brains[homes[0]].nodes[inside[0][k]]
+        for j in 0..n.pins.len() {
+            if !n.pins[j].input || n.pins[j].ty == "exec" { continue }
+            if !agree(p,s,inside,homes,[(x[k],j) for x in inside],k == 0,0,mut given) { return .None }
+        }
+    }
+    let blocks = [block_of(p,s,homes[c],inside[c],given,c) for c in 0..kept.len()]
+    let gone: u64 = 0
+    for c in 1..blocks.len() { gone += blocks[c].len() }
+    // In their place: the event, and a trigger for each.
+    let m = Merge { saved:if gone > kept.len()+1 { gone-kept.len()-1 } else { 0 }, blocks, copies:Copies { starts:kept, count }, given }
+    let looped = loop_saves(p,s,steps,m)
+    if looped > 0 { m.saved = looped }
+    if m.blocks[0].len() < LEAST_NODES || m.saved < LEAST_SAVED { return .None }
+    .Some(m)
+}
+
+/// Follow copies as far as they stay the same. Where they part, each side that's still more than
+/// one goes on by itself.
+priv fn follow(p: Project, s: Survey, steps: Vec<Stage>, from: Vec<u64>, taken: Vec<Vec<bool>>, mut out: Vec<Merge>) {
+    let open: Vec<(Copies, Vec<u64>)> = [(Copies { starts:from.clone(), count:1 },from.clone())]
+    while open.try_pop() is .Some((run,ends)) {
+        // The shortest and longest these same copies go.
+        let least = run.count
+        let whole = true
+        while whole {
+            let next = Map.new<u64,Vec<u64>>()
+            for c in 0..ends.len() {
+                let .Some(k) = steps[ends[c]].next else { whole = false; continue }
+                let list = next.get(steps[k].token) ?? []
+                list.push(c)
+                next.insert(steps[k].token,list)
+            }
+            whole = whole && next.len() == 1
+            if whole { run.count += 1 }
+            for (_,list) in next.entries() {
+                if list.len() < 2 { continue }
+                let ahead = [steps[ends[c]].next ?? 0 for c in list]
+                if whole { ends = ahead } else { open.push((Copies { starts:[run.starts[c] for c in list], count:run.count+1 },ahead)) }
+            }
+        }
+        // The longest that can be one event is the best of them.
+        let count = run.count
+        while count >= least {
+            if merge(p,s,steps,run.starts,count,taken) is .Some(m) { out.push(m); break }
+            // Too much differs between all of them; some may still be the same to the letter.
+            let some = false
+            for same in exact(p,s,steps,Copies { starts:run.starts.clone(), count }) { if merge(p,s,steps,same,count,taken) is .Some(m) { out.push(m); some = true } }
+            if some { break }
+            count -= 1
+        }
+    }
+}
+
+/// The copies in sets that have every value the same.
+priv fn exact(p: Project, s: Survey, steps: Vec<Stage>, r: Copies) -> Vec<Vec<u64>> {
+    if r.starts.len() < 3 { return [] }
+    let sets = Map.new<u64,Vec<u64>>()
+    for start in r.starts {
+        let home = steps[start].at.brain
+        let b = p.brains[home]
+        let inside = actions_of(p,s,steps,start,r.count)
+        let h: u64 = 17
+        for i in inside { for j in 0..b.nodes[i].pins.len() { if b.nodes[i].pins[j].input && b.nodes[i].pins[j].ty != "exec" { h = h.wrapping_mul(31) ^ sign(b,s.links[home],inside,i,j,0).0 } } }
+        let list = sets.get(h) ?? []
+        list.push(start)
+        sets.insert(h,list)
+    }
+    [list.clone() for (_,list) in sets.entries() if list.len() > 1 && list.len() < r.starts.len()]
+}
+
+/// Every string of a file's brains, read as steps.
+priv fn all_steps(p: Project, s: Survey) -> Vec<Stage> {
+    let steps = Vec.new<Stage>()
+    for g in 0..p.brains.len() {
+        let b = p.brains[g]
+        // Brains of other files, and mode brains and script brains, don't share events as simply.
+        let base = stir_in(stir_in(1,b.asset),b.kind)
+        let seen = Vec.filled<bool>(b.nodes.len(),false)
+        for i in 0..b.nodes.len() {
+            if b.nodes[i].kind != "event" { continue }
+            for w in s.links[g].out[i] { if b.wires[w].ty == "exec" { let _ = read_string(b,s.links[g],g,b.wires[w].to,base,mut steps,mut seen) } }
+        }
+    }
+    steps
+}
+
+priv fn repeats(p: Project, s: Survey, steps: Vec<Stage>) -> Vec<Merge> {
+    let places = Map.new<u64,Vec<u64>>()
+    for k in 0..steps.len() {
+        let list = places.get(steps[k].token) ?? []
+        list.push(k)
+        places.insert(steps[k].token,list)
+    }
+    let taken = [Vec.filled<bool>(b.nodes.len(),false) for b in p.brains]
+    let found = Vec.new<Merge>()
+    for k in 0..steps.len() {
+        let list = places.get(steps[k].token) ?? []
+        if list.len() < 2 || list[0] != k { continue }
+        follow(p,s,steps,list,taken,mut found)
+    }
+    // The one that saves the most first; what it takes in isn't offered again.
+    let out = Vec.new<Merge>()
+    found.sort_by({ x, y => std.Ord.cmp((y.saved,x.copies.starts[0]),(x.saved,y.copies.starts[0])) })
+    for m in found {
+        let .Some(still) = merge(p,s,steps,m.copies.starts,m.copies.count,taken) else { continue }
+        for start in still.copies.starts { for i in actions_of(p,s,steps,start,still.copies.count) { taken[steps[start].at.brain][i] = true } }
+        out.push(still)
+    }
+    out
+}
+
+/// Waits inside a loop hold up the next pass, so copies with one would run one after another.
+priv fn takes_time(b: Brain, nodes: Vec<u64>) -> bool {
+    nodes.any({ i => b.nodes[i].game.starts_with("Wait ") || b.nodes[i].op == "trigger" && !b.nodes[i].is_async || b.nodes[i].game.contains("New Weapon") || b.nodes[i].game.contains("Specific Weapon") || b.nodes[i].game.ends_with("For Seconds") })
+}
+
+/// Object List nodes for so many objects: each holds four, and joining two takes one more.
+priv fn list_nodes(count: u64) -> u64 { (count+3)/4*2-1 }
+
+/// The nodes that one loop over the objects would save, where copies are the whole of several
+/// events of one kind and only an object differs. 0 where a loop won't do.
+priv fn loop_saves(p: Project, s: Survey, steps: Vec<Stage>, m: Merge) -> u64 {
+    let g = steps[m.copies.starts[0]].at.brain
+    let b = p.brains[g]
+    let l = s.links[g]
+    if m.given.len() != 1 || m.given[0].ty != "object" { return 0 }
+    let first: Option<u64> = .None
+    for c in 0..m.copies.starts.len() {
+        let at = steps[m.copies.starts[c]].at
+        if at.brain != g { return 0 }
+        let .Some(e) = event_before(b,l,at.node) else { return 0 }
+        // The end of its string, and nothing else hangs on the event.
+        let last = m.copies.starts[c]
+        for _ in 1..m.copies.count { last = steps[last].next ?? last }
+        if steps[last].next.is_some() || l.out[e].len() != 1 || !l.into[e].is_empty() { return 0 }
+        if first is .Some(f) {
+            if b.nodes[f].def != b.nodes[e].def { return 0 }
+            for j in 0..b.nodes[e].pins.len() { if b.nodes[e].pins[j].value != b.nodes[f].pins[j].value { return 0 } }
+        } else { first = .Some(e) }
+        let (i,j) = m.given[0].spots[c]
+        let .Some(w) = feed(b,l,i,j) else { return 0 }
+        let from = b.nodes[b.wires[w].from]
+        // The list drops an object it already has, and one that's nothing.
+        if from.def != "object-reference" || is_unset(from) { return 0 }
+        for d in 0..c { if m.given[0].each[d] == m.given[0].each[c] { return 0 } }
+    }
+    let gone = m.blocks.len()-1
+    for c in 1..m.blocks.len() { gone += m.blocks[c].len() }
+    let made = 1+list_nodes(m.blocks.len())+(if takes_time(b,m.blocks[0]) { 2u64 } else { 0u64 })
+    if gone > made { gone-made } else { 0 }
+}
+
+/// The event that starts with this action.
+priv fn event_before(b: Brain, l: Links, node: u64) -> Option<u64> {
+    let .Some(w) = l.into[node].find({ x => b.wires[x].ty == "exec" }) else { return .None }
+    if b.nodes[b.wires[w].from].kind == "event" { .Some(b.wires[w].from) } else { .None }
+}
+
+/// "A", "A and B" or "A, B and C".
+priv fn listed(all: Vec<str>) -> str { if all.len() < 3 { std.text.join(all," and ") } else { "${all[0]}, ${all[1]} and ${all[2]}" } }
+
+/// Which input of an event or its trigger a value goes through.
+priv fn slot_of(g: Given) -> str { match g.ty { "object" => "Object", "number" => "Number", _ => "Object List" } }
+
+priv fn loop_steps(event: str, name: str, count: u64, waits: bool) -> Vec<str> {
+    let out: Vec<str> = [
+        "Keep one \"$event\" and one copy. Delete the other ${count-1}."
+        "Connect the $count objects to an \"Object List\" node.${if count > 4 { " It holds 4. Join two lists with \"Combine Object Lists\"." } else { "" }}"
+        "Put a \"For Each Object\" node after \"$event\", and connect the list to it. It runs once for each object."
+    ]
+    if !waits { out.push("Connect \"Execute Per Object\" to the copy, and \"Current Object\" to \"$name\"."); return out }
+    out.push("The copy has a wait. In a loop, each object would wait for the one before it. To start them all together, the loop must run the copy as a custom event:")
+    out.push("Connect \"Execute Per Object\" to a \"Trigger Custom Event, Global Async\" node. Type a name, and connect \"Current Object\" to its \"Object\".")
+    out.push("Put an \"On Custom Event, Global Async\" node with the same name before the copy, and connect its \"Object\" to \"$name\".")
+    out
+}
+
+priv fn event_steps(given: Vec<Given>, wide: bool) -> Vec<str> {
+    let kind = if wide { ", Global" } else { "" }
+    let slots = listed([ "\"${slot_of(g)}\"" for g in given ])
+    let out: Vec<str> = ["Put an \"On Custom Event$kind\" node before one copy, and type a name."]
+    for g in given { out.push("Connect the \"${slot_of(g)}\" of the event to \"${g.name}\".") }
+    out.push("Replace each of the other copies with a \"Trigger Custom Event$kind\" node that has the same name. Put one where the first copy was too.")
+    if !given.is_empty() { out.push("Connect what was different in each copy to the $slots of its trigger.") }
+    out
+}
+
+priv fn check_repeats(mut p: Project, s: Survey) {
+    let steps = all_steps(p,s)
+    for m in repeats(p,s,steps) {
+        let at = [steps[k].at for k in m.copies.starts]
+        let wide = at.any({ x => x.brain != at[0].brain })
+        let b = p.brains[at[0].brain]
+        let looped = loop_saves(p,s,steps,m)
+        let event = if event_before(b,s.links[at[0].brain],at[0].node) is .Some(e) { b.nodes[e].name.clone() } else { "" }
+        let much = "same ${m.blocks[0].len()} nodes"
+        let differs = listed([ "\"${g.name}\"" for g in m.given ])
+        let where_ = if wide { "file" } else { "brain" }
+        let how = if looped > 0 { loop_steps(event,m.given[0].name,at.len(),takes_time(b,m.blocks[0])) } else { event_steps(m.given,wide) }
+        found(mut p,at[0],"","info","repeated-logic",if looped > 0 {
+            "This $where_ has the $much ${at.len()} times, once for each $differs. Fix: Keep one copy, and let a loop run it for all ${at.len()} objects. This removes ${m.saved} nodes."
+        } else {
+            "This $where_ has the $much ${at.len()} times.${if differs == "" { "" } else { " Only $differs ${if m.given.len() == 1 { "is" } else { "are" }} different." }} Fix: Keep one copy, and give it a name with a custom event. The other places then run it by its name. This removes ${m.saved} nodes."
+        })
+        lead(mut p,at[0],at)
+        let k = p.brains[at[0].brain].issues.len()-1
+        let blocks = [[p.brains[at[c].brain].nodes[i].id.clone() for i in m.blocks[c]] for c in 0..at.len()]
+        p.brains[at[0].brain].issues[k].blocks = blocks
+        p.brains[at[0].brain].issues[k].steps = how
+        share(mut p,at[0])
+    }
+}

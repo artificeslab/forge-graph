@@ -1,0 +1,261 @@
+namespace scope
+
+//! Halo's file, Compact Binary v2: the brains, the string list, and what the placed objects are
+//! called. Everything else is skipped
+//! by its length, and the compiled scripts are never read.
+
+/// A field's place in the file is its ids from the top, each plus one, a byte each: .7.1.4 is
+/// 0x080205.
+priv const BRAIN: u64 = 0x0802
+priv const OBJECT: u64 = 0x04
+priv const FOLDED: u64 = 0x070102
+
+/// The structs worth opening: the way to the brains, their JSON, the strings, the table of what
+/// scripts call an object (1.44), the objects' types and brain numbers, and the folders' names.
+priv const OPENED: [u64; 13] = [0,0x08,BRAIN,0x0b,0x02,OBJECT,0x0403,0x0409,0x040917,0x07,0x0701,FOLDED,0x0701020a]
+
+@derive(Copy)
+priv struct PlacedObject {
+    ty: i64 = 0
+    brain: i64 = -1
+}
+
+/// A line of Forge's folder list: an object's name, its place in the object list, and a number
+/// that stands for its type.
+priv struct FolderLine {
+    name: str = ""
+    at: i64 = -1
+    hash: i64 = 0
+    /// What Forge puts after the type of an object with no name: "AI Move Zone 9".
+    count: i64 = 0
+}
+
+priv struct Contents {
+    graphs: Vec<std.json.Value> = []
+    /// Each graph's brain number.
+    brains: Vec<i64> = []
+    strings: Vec<str> = []
+    placed: Vec<PlacedObject> = []
+    folded: Vec<FolderLine> = []
+    /// What scripts call an object, and its place in the object list, in turn.
+    table: Vec<i64> = []
+    brain: i64 = -1
+    line: u64 = 0
+}
+
+priv fn byte(b: [u8], mut pos: u64) -> u64 fails { std.Malformed } {
+    if pos >= b.len() { fail std.Malformed { at: pos } }
+    pos += 1
+    b[pos-1].to_u64()
+}
+
+priv fn length(b: [u8], mut pos: u64) -> u64 fails { std.Malformed } {
+    let result: u64 = 0
+    let factor: u64 = 1
+    for _ in 0..5 {
+        let part = byte(b, mut pos)?
+        result += (part % 128) * factor
+        if part < 128 { return result }
+        factor *= 128
+    }
+    fail std.Malformed { at: pos }
+}
+
+priv fn opened(path: u64) -> bool {
+    for p in OPENED { if p == path { return true } }
+    false
+}
+
+/// A number worth keeping.
+priv fn noted(path: u64) -> bool {
+    path is 0x080201 | 0x022d | 0x040301 | 0x04091701 | 0x07010209 | 0x0701020b | 0x0701020a01
+}
+
+priv fn note(v: i64, path: u64, mut out: Contents) {
+    let last = out.placed.len()
+    if path == 0x080201 { out.brain = v }
+    else if path == 0x022d { out.table.push(v) }
+    else if path == 0x040301 { if last > 0 { out.placed[last-1].ty = v } }
+    else if path == 0x04091701 { if last > 0 { out.placed[last-1].brain = v } }
+    else if path == 0x07010209 { out.folded[out.line].at = v }
+    else if path == 0x0701020b { out.folded[out.line].count = v }
+    else { out.folded[out.line].hash = v }
+}
+
+/// A number of up to 32 bits; a longer one is read past and is 0.
+priv fn number(b: [u8], mut pos: u64, signed: bool) -> i64 fails { std.Malformed } {
+    let total: i64 = 0
+    let factor: i64 = 1
+    let size: u64 = 0
+    while true {
+        let part = byte(b, mut pos)?.to_i64()
+        if size < 5 { total += (part % 128)*factor; factor *= 128 }
+        size += 1
+        if part < 128 { break }
+    }
+    if size > 5 { return 0 }
+    if !signed { total } else if total % 2 == 0 { total/2 } else { 0-(total+1)/2 }
+}
+
+priv fn bond_value(b: [u8], mut pos: u64, ty: u64, path: u64, depth: u64, mut out: Contents) fails { std.Malformed } {
+    if depth > 16 { fail std.Malformed { at: pos } }
+    if ty == 10 {
+        let n = length(b, mut pos)?
+        let end = pos + n
+        if end > b.len() { fail std.Malformed { at: pos } }
+        if opened(path) {
+            if path == OBJECT { out.placed.push(PlacedObject {}) }
+            if path == BRAIN { out.brain = -1 }
+            let line = out.line
+            if path == FOLDED { out.line = out.folded.len(); out.folded.push(FolderLine {}) }
+            while pos < end {
+                let head = byte(b, mut pos)?
+                let kind = head % 32
+                if kind == 0 { break }
+                if kind == 1 { continue }
+                let id = head / 32
+                if id == 6 {
+                    id = byte(b, mut pos)?
+                } else if id == 7 {
+                    id = byte(b, mut pos)?
+                    id += 256 * byte(b, mut pos)?
+                }
+                let next = path*256 + std.num.min(id,254)+1
+                // A group's members are lines like any other.
+                if next == FOLDED*256+8 { next = FOLDED }
+                bond_value(b, mut pos, kind, next, depth+1, mut out)?
+                if pos > end { fail std.Malformed { at: pos } }
+            }
+            out.line = line
+        }
+        pos = end
+    } else if ty == 11 || ty == 12 || ty == 13 {
+        let header = byte(b, mut pos)?
+        let packed = header / 32
+        let other = if ty == 13 { byte(b, mut pos)? % 32 } else { 0 }
+        let count = if ty == 13 || packed == 0 { length(b, mut pos)? } else { packed-1 }
+        if count > b.len()-pos { fail std.Malformed { at: pos } }
+        for _ in 0..count {
+            bond_value(b, mut pos, header % 32, path, depth+1, mut out)?
+            if ty == 13 { bond_value(b, mut pos, other, path, depth+1, mut out)? }
+        }
+    } else if ty == 9 || ty == 18 {
+        let len = length(b, mut pos)?
+        let end = pos + (if ty == 18 { 2*len } else { len })
+        if end > b.len() { fail std.Malformed { at: pos } }
+        if path == 0x080205 || path == 0x0b02 || path == FOLDED*256+3 {
+            let s = if ty == 9 { std.text.from_utf8_slice(b[pos..end])? } else { wide(b[pos..end])? }
+            if path == 0x0b02 {
+                out.strings.push(move s)
+            } else if path == FOLDED*256+3 {
+                out.folded[out.line].name = move s
+            } else if s.trim().starts_with("{") {
+                let doc = std.json.Value.parse(s) ?? .Null
+                if !doc.is_object() { fail std.Malformed { at: pos } }
+                out.graphs.push(move doc)
+                out.brains.push(out.brain)
+            }
+        }
+        pos = end
+    } else if ty == 2 || ty == 3 || ty == 14 { pos += 1 }
+    else if ty == 7 { pos += 4 }
+    else if ty == 8 { pos += 8 }
+    else if (ty >= 4 && ty <= 6) || (ty >= 15 && ty <= 17) {
+        if noted(path) { note(number(b,mut pos,ty > 14)?,path,mut out) } else { while byte(b, mut pos)? >= 128 {} }
+    } else { fail std.Malformed { at: pos } }
+    if pos > b.len() { fail std.Malformed { at: pos } }
+}
+
+priv fn wide(b: [u8]) -> str fails { std.Malformed } {
+    let s = ""
+    let i: u64 = 0
+    while i < b.len() {
+        let u = byte(b, mut i)?
+        u += 256 * byte(b, mut i)?
+        if u >= 55296 && u < 56320 {
+            let low = byte(b, mut i)?
+            low += 256 * byte(b, mut i)?
+            if low < 56320 || low > 57343 { fail std.Malformed { at: i } }
+            u = 65536 + (u-55296)*1024 + low-56320
+        } else if u >= 56320 && u <= 57343 { fail std.Malformed { at: i } }
+        s.push(std.text.from_scalar(u.to_u32()))
+    }
+    s
+}
+
+priv fn mvar(b: [u8]) -> Contents fails { std.Malformed } {
+    let result = Contents {}
+    let pos: u64 = 0
+    bond_value(b, mut pos, 10, 0, 0, mut result)?
+    result
+}
+
+/// What each placed object is called, as Forge shows it: the name it was given, else its type's
+/// and its number.
+///
+/// Forge keeps a line per object with its place in the object list and a number for its type.
+/// In a few files the lines have slipped from their objects, so they are used only where nine in
+/// ten agree on the type, and a line only where its own type is right.
+priv fn object_names(f: Contents, types: Map<str,str>) -> Vec<str> {
+    let seen = Map.new<i64,Map<i64,u64>>()
+    for l in f.folded {
+        if l.at < 0 || l.at >= f.placed.len().to_i64() || l.hash == 0 { continue }
+        let ty = f.placed[l.at.to_u64()].ty
+        let counts = seen.get_cloned(l.hash) ?? Map.new<i64,u64>()
+        counts.insert(ty,(counts.lookup(ty) ?? 0)+1)
+        seen.insert(l.hash,move counts)
+    }
+    let usual = Map.new<i64,i64>()
+    let total: u64 = 0
+    let agree: u64 = 0
+    for (hash,counts) in seen.entries() {
+        let most: u64 = 0
+        for (ty,n) in counts.entries() {
+            total += n
+            if n > most { most = n; usual.insert(hash,ty) }
+        }
+        agree += most
+    }
+    let out: Vec<str> = [ types.get_cloned("${o.ty}") ?? "" for o in f.placed ]
+    if agree*10 < total*9 { return out }
+    for l in f.folded {
+        if l.at < 0 || l.at >= out.len().to_i64() { continue }
+        let i = l.at.to_u64()
+        if (usual.lookup(l.hash) ?? f.placed[i].ty) == f.placed[i].ty {
+            if l.name != "" { out[i] = l.name.clone() } else if out[i] != "" && l.count > 0 && l.count < 65535 { out[i] = "${out[i]} ${l.count}" }
+        }
+    }
+    out
+}
+
+/// The place in the object list of what a script calls object `id`: the table's word for it,
+/// else the number itself (the game's `Forge_MvarIndexScriptReference`). 65535 is none. 0 is a
+/// place like any other: Forge shows the first object on such a reference.
+priv fn place_of(table: Map<i64,i64>, id: i64) -> i64 {
+    if id < 0 || id >= 65535 { -1 } else { table.lookup(id) ?? id }
+}
+
+test "Bond reads the four connected nodes in the mode fixture" {
+    provide { std.sys.Host } {
+        let f = std.sys.Fs.read("app/tests/mode.mvar")?
+        let parts = mvar(f)?
+        assert parts.graphs.len() == 2
+        assert field(parts.graphs[0], "Nodes").len() == 4
+        assert field(parts.graphs[0], "Connections").len() == 4
+        assert (try mvar(f[0..120])).is_err()
+    }
+}
+
+test "an object is called by its own name, then its type's, and a slipped folder list isn't believed" {
+    let types = Map.new<str,str>()
+    types.insert("7","Crate")
+    let f = Contents { placed:[PlacedObject { ty:7 },PlacedObject { ty:7 },PlacedObject { ty:9 }] }
+    f.folded = [FolderLine { at:0, hash:1 },FolderLine { at:1, hash:1, name:"Door" },FolderLine { at:2, hash:2, name:"Lift" }]
+    assert object_names(f,types) == ["Crate","Door","Lift"]
+    f.folded[0].hash = 2
+    f.folded[2].hash = 1
+    assert object_names(f,types) == ["Crate","Crate",""]
+    let table = Map.new<i64,i64>()
+    table.insert(40,2)
+    assert place_of(table,40) == 2 && place_of(table,1) == 1 && place_of(table,0) == 0 && place_of(table,65535) == -1
+}

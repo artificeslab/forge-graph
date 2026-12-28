@@ -1,0 +1,45 @@
+namespace scope
+
+//! The two ways nodes are coloured: by what a node does, and Halo Infinite's own,
+//! by the folder it's in. The person picks one in Settings.
+
+/// How one node is drawn: its title bar from left to right, what's written on it, its body and
+/// the line round it when it's picked.
+@derive(Copy)
+priv struct Look { left: u32, right: u32, ink: u32, body: u32, pick: u32, flat: bool }
+
+/// Halo's colour for a folder of nodes, as its own node graph shows it.
+priv fn halo_folder(category: str) -> u32 {
+    for start in ["Events","Death Context"] { if category.starts_with(start) { return 0xc2dfe3ff } }
+    if category.starts_with("Variables") { return 0xd4a0a7ff }
+    if category.starts_with("Logic") || category == "Stopwatches" { return 0xfcfcfcff }
+    if category == "Game Mode" { return 0x8eaf9dff }
+    // A folder the table doesn't have is white, as seen in the game on End
+    // Firefight Custom Set, and on On Bomb Reset for the old nodes that are in no folder.
+    if category is "Game Mode Firefight" | "From game files" | "" { return 0xffffffff }
+    if category == "Math" { return 0xebcfb2ff }
+    0xd7dae5ff
+}
+
+/// The line round a picked node as the game shows it, and what a node is on: black, with black on
+/// its title.
+priv const HALO_PICK: u32 = 0xafb900ff
+priv const HALO_BODY: u32 = 0x000000ff
+
+pub fn halo_color(n: Node) -> u32 { halo_folder(n.category) }
+
+priv fn look_of(colors: str, n: Node) -> Look {
+    if colors == "halo" { let c = halo_color(n); return Look { left:c, right:c, ink:HALO_BODY, body:HALO_BODY, pick:HALO_PICK, flat:true } }
+    let tone = node_color(n)
+    Look { left:mix(BODY,tone,HEAD.0), right:mix(BODY,tone,HEAD.1), ink:TEXT, body:BODY, pick:PICK, flat:false }
+}
+
+/// A node's colour, light enough for an icon on a panel.
+pub fn kind_color(colors: str, n: Node) -> u32 { if colors == "halo" { halo_color(n) } else { mix(node_color(n),0xffffffff,0.32) } }
+
+test "Halo's colours are its own table's, folder by folder" {
+    let c = provide { std.sys.Host } { open_catalog(build_catalog()?) }
+    for (id,color) in [("on-round-start",0xc2dfe3ffu32),("on-custom-event",0xc2dfe3ff),("branch",0xfcfcfcff),("create-stopwatch",0xfcfcfcff),("scale-vector",0xebcfb2ff),("declare-number-variable",0xd4a0a7ff),("spawn-ai-squad",0xd7dae5ff),("add-item-to-generic-list",0xd7dae5ff),("end-firefight-custom-set",0xffffffff),("on-bomb-reset",0xffffffff),("object-reference",0xd4a0a7ff),("wait-for-n-seconds",0xfcfcfcff),("spawn-object",0xd7dae5ff)] {
+        assert halo_color(blank(c,"n",id)) == color
+    }
+}

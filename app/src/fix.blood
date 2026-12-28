@@ -1,0 +1,208 @@
+namespace scope
+
+//! The Fix button: what it does for each kind of problem, and the change itself. A fix does what
+//! the finding's own "Fix:" says, and is offered only where there is one thing to do. Each is
+//! one step to undo.
+
+/// What a fix would do, for its button, or "" when the choice is a person's.
+pub fn fix_label(p: Project, g: u64, x: Issue) -> str {
+    let b = p.brains[g]
+    let .Some(i) = b.find(x.node) else { return "" }
+    let n = b.nodes[i]
+    let q = n.pins.find_index({ y => y.id == x.pin })
+    let ty = if q is .Some(j) { n.pins[j].ty.clone() } else { "" }
+    match x.code {
+        "sets-nothing" | "variable-never-set" | "known-first-object-value" => match ty { "boolean" => "Set to off", "number" => "Set to 0", _ => "" }
+        "known-bump-nothing" => if x.near.is_empty() { "" } else if n.op == "toggle" { "Start as off" } else { "Start at 0" }
+        "variable-scope-mismatch" => if x.message.contains("Fix: Set the Declare node to") { "Use ${scope_word(n.symbol)} scope" } else { "" }
+        "variable-type-mismatch" => if x.message.contains("Fix: Replace it with a") { "Declare as ${type_words(n.symbol)}" } else { "" }
+        "variable-not-declared" => if x.message.contains("Fix: Add a Declare node") { "Add Declare node" } else { "" }
+        "variable-declared-again" => "Delete the others"
+        "variable-unused" | "result-unused" => "Delete"
+        "event-unused" => if n.pins.any({ y => y.wires > 0 }) { "" } else { "Delete" }
+        "object-pin-ignored" => "Remove wire"
+        "duplicate-connection" | "bad-connection" => "Delete wire"
+        "index-from-one" => if x.near.is_empty() { "Set to 1" } else { "Set Min to 1" }
+        "menu-item-off" | "stopwatch-not-started" => "Turn on"
+        "known-combine-in-place" => "Turn off"
+        "known-menu-remove-order" => "Use the menu slot"
+        "known-mode-spawn-refresh" => if x.message.contains("Without Refresh") { "Read without refresh" } else { "" }
+        "known-ai-killed-position" => "Multiply by 10"
+        "known-scaled-normal" => "Normalize"
+        "known-trait-until-death-halts" => if n.pins.any({ y => y.input && y.ty == "object" && y.wires > 0 }) && n.pins.any({ y => y.input && y.ty == "exec" && y.wires > 0 }) { "Skip dead players" } else { "" }
+        "known-navmarker-round-one" | "marker-never-shown" => "Turn on each round"
+        "known-menu-item-copies" => "Keep one item"
+        "known-event-one-script" => "Share one event"
+        "custom-event-other-place" => if x.near.is_empty() { "" } else { "Make event Global" }
+        "custom-event-other-kind" => if n.is_async { "Use Global" } else { "Use Global Async" }
+        "custom-event-no-listener" => if x.message.contains("Fix: Use the Global trigger node") && !x.near.is_empty() { "Use Global trigger" } else { "" }
+        "repeated-logic" => if x.message.contains("let a loop run it") { "Make one loop" } else { "Make one event" }
+        _ => ""
+    }
+}
+
+/// Do it. Nothing has changed when it can't be done.
+priv fn make_fix(mut a: App, c: Catalog, g: u64, x: Issue) -> bool {
+    let .Some(i) = a.project.brains[g].find(x.node) else { return false }
+    let n = a.project.brains[g].nodes[i].clone()
+    let key = "n:${n.id}"
+    let near = near_places(a.project,a.project.brains[g],x)
+    match x.code {
+        "sets-nothing" | "variable-never-set" | "known-first-object-value" => start_value(mut a.project.brains[g].nodes[i],x.pin)
+        "known-bump-nothing" => { for (h,k) in near { let _ = start_value(mut a.project.brains[h].nodes[k],"initial_value") }; !near.is_empty() }
+        "variable-scope-mismatch" => {
+            for (h,k) in near {
+                if a.project.brains[h].nodes[k].op != "declare" { continue }
+                unbind(mut a.project.brains[h].nodes[k])
+                for q in mut a.project.brains[h].nodes[k].pins { if q.ty == "scope" { q.value = scope_word(n.symbol) } }
+            }
+            true
+        }
+        "variable-type-mismatch" => {
+            let to = "declare-${symbol_part(n.symbol,2)}-variable"
+            if c.find(to).is_none() { return false }
+            for (h,k) in near {
+                if a.project.brains[h].nodes[k].op != "declare" { continue }
+                unbind(mut a.project.brains[h].nodes[k])
+                let _ = retype(mut a.project.brains[h],c,k,to,[])
+                for q in mut a.project.brains[h].nodes[k].pins { if q.ty == "scope" { q.value = scope_word(n.symbol) } else if q.id == "initial_value" { q.value = "" } }
+            }
+            true
+        }
+        "variable-not-declared" => {
+            let to = "declare-${symbol_part(n.symbol,2)}-variable"
+            if c.find(to).is_none() { return false }
+            let d = add_here(mut a,c,g,to,n.x,n.y-160)
+            name_it(mut a.project.brains[g].nodes[d],symbol_name(n.symbol),scope_word(n.symbol))
+            true
+        }
+        "variable-declared-again" => {
+            for (h,id) in [(t.0,a.project.brains[t.0].nodes[t.1].id.clone()) for t in near] { remove_keys(mut a.project.brains[h],["n:$id"]) }
+            true
+        }
+        "variable-unused" | "result-unused" | "event-unused" => { remove_keys(mut a.project.brains[g],[key]); true }
+        "object-pin-ignored" => { a.project.brains[g].wires.retain({ w => w.target != n.id || w.input != x.pin }); true }
+        "bad-connection" => { a.project.brains[g].wires.retain({ w => w.error == "" || w.target != n.id && w.source != n.id || w.input != x.pin }); drop_idle_ties(mut a.project.brains[g]); true }
+        "duplicate-connection" => {
+            let seen = Set.new<str>()
+            let kept = [w.clone() for w in a.project.brains[g].wires if seen.insert(w.key())]
+            a.project.brains[g].wires = kept
+            true
+        }
+        "index-from-one" => if near.is_empty() { put_value(mut a.project.brains[g].nodes[i],"index","1") } else { put_value(mut a.project.brains[near[0].0].nodes[near[0].1],"min","1") }
+        "menu-item-off" => put_value(mut a.project.brains[g].nodes[i],"enabled","true")
+        "stopwatch-not-started" => put_value(mut a.project.brains[g].nodes[i],"start_immediately","true")
+        "known-combine-in-place" => put_value(mut a.project.brains[g].nodes[i],x.pin,"false")
+        "known-menu-remove-order" => retype(mut a.project.brains[g],c,i,"remove-menu-item-at-menu-index",[])
+        "known-mode-spawn-refresh" => { for (h,k) in near { let _ = retype(mut a.project.brains[h],c,k,"get-object-variable-without-refresh",[]) }; !near.is_empty() }
+        "known-ai-killed-position" => put_after(mut a,c,g,n,x.pin,"scale-vector",[("scalar","10")])
+        "known-scaled-normal" => put_after(mut a,c,g,n,x.pin,"normalize-vector",[])
+        "known-trait-until-death-halts" => skip_dead(mut a,c,g,n)
+        "known-navmarker-round-one" => { let from = wire_into(a.project.brains[g],n.id,"nav_marker"); from is .Some(w) && show_each_round(mut a,c,g,n,w.source,w.output) }
+        "marker-never-shown" => { let out = n.pins.find_index({ q => q.ty == "nav_marker" }); out is .Some(j) && show_each_round(mut a,c,g,n,n.id,n.pins[j].id) }
+        "known-menu-item-copies" => keep_one_item(mut a,c,g,n)
+        "known-event-one-script" => share_event(mut a,c,g,n,near)
+        "custom-event-other-place" => { for (h,k) in near { let _ = retype(mut a.project.brains[h],c,k,"on-custom-event-global",[]) }; !near.is_empty() }
+        "custom-event-other-kind" => retype(mut a.project.brains[g],c,i,"${if n.op == "trigger" { "trigger" } else { "on" }}-custom-event-global${if n.is_async { "" } else { "-async" }}",[])
+        "custom-event-no-listener" => !near.is_empty() && retype(mut a.project.brains[g],c,i,if a.project.brains[near[0].0].nodes[near[0].1].is_async { "trigger-custom-event-global-async" } else { "trigger-custom-event-global" },[])
+        "repeated-logic" => merge_copies(mut a,c,g,x.node)
+        _ => false
+    }
+}
+
+/// Finish what was changed anywhere in the project since `was`, as one step to undo.
+priv fn commit_all(mut a: App, was: Vec<Map<str,str>>, label: str) {
+    let forward = Vec.new<Change>()
+    let back = Vec.new<Change>()
+    for g in 0..a.project.brains.len() {
+        settle(mut a.project.brains[g])
+        let now = contents_of(a.project.brains[g])
+        forward.append_move(difference(was[g],now,a.project.brains[g].id))
+        back.append_move(difference(now,was[g],a.project.brains[g].id))
+    }
+    check_project(mut a.project)
+    finish_step(mut a,move forward,move back,label)
+    keep_real(mut a)
+}
+
+/// A brain went over what the game lets one hold.
+priv fn too_full(was: Project, now: Project) -> bool {
+    for g in 0..now.brains.len() { if now.brains[g].nodes.len() > 128 && now.brains[g].nodes.len() > was.brains[g].nodes.len() { return true } }
+    false
+}
+
+/// Fix one problem, the `k`th of a brain. `code` is what it was when the button was drawn.
+priv fn fix_one(mut a: App, c: Catalog, g: u64, k: u64, code: str) {
+    if g >= a.project.brains.len() || k >= a.project.brains[g].issues.len() || a.project.brains[g].issues[k].code != code { return }
+    let x = a.project.brains[g].issues[k].clone()
+    let label = fix_label(a.project,g,x)
+    if label == "" { return }
+    let before = a.project.clone()
+    let was = [contents_of(b) for b in before.brains]
+    let old = Set.new<str>()
+    for b in before.brains { for n in b.nodes { let _ = old.insert(n.id.clone()) } }
+    if !make_fix(mut a,c,g,x) { a.project = before; say(mut a,"This one can't be fixed for you"); return }
+    if too_full(before,a.project) { a.project = before; say(mut a,"No room for the fix: a brain holds 128 nodes"); return }
+    commit_all(mut a,was,label)
+    // Look at what was made, or at the node that was changed.
+    let new = Vec.new<str>()
+    if a.at == g { new = ["n:${n.id}" for n in a.project.brains[g].nodes if !old.contains(n.id)] }
+    if !new.is_empty() { a.sel = new.clone(); fit(mut a,new,1.0) }
+    say(mut a,"$label: done. Ctrl Z takes it back.")
+}
+
+/// Fix all of a kind, in this brain or in all of them.
+priv fn fix_kind(mut a: App, c: Catalog, code: str) {
+    let was = [contents_of(b) for b in a.project.brains]
+    let tried = Set.new<str>()
+    let count: u64 = 0
+    // One change can settle others or move them along, so each is looked for anew.
+    while count < 500 {
+        let next: Option<(u64, u64)> = .None
+        for g in 0..a.project.brains.len() {
+            if !a.side.everywhere && g != a.at || next.is_some() { continue }
+            for k in 0..a.project.brains[g].issues.len() {
+                let x = a.project.brains[g].issues[k]
+                if x.code == code && !tried.contains("$g/${x.node}/${x.pin}") && fix_label(a.project,g,x) != "" { next = .Some((g,k)); break }
+            }
+        }
+        let .Some((g,k)) = next else { break }
+        let x = a.project.brains[g].issues[k].clone()
+        let _ = tried.insert("$g/${x.node}/${x.pin}")
+        let before = a.project.clone()
+        if !make_fix(mut a,c,g,x) || too_full(before,a.project) { a.project = before; continue }
+        for b in mut a.project.brains { settle(mut b) }
+        check_project(mut a.project)
+        count += 1
+    }
+    if count == 0 { return }
+    commit_all(mut a,was,"Fix ${kind_title(code)}")
+    say(mut a,"Fixed $count. Ctrl Z takes it back.")
+}
+
+/// How many of a kind have a fix.
+priv fn fixable(a: App, code: str) -> u64 {
+    let sum: u64 = 0
+    for g in 0..a.project.brains.len() {
+        if !a.side.everywhere && g != a.at { continue }
+        for x in a.project.brains[g].issues { if x.code == code && fix_label(a.project,g,x) != "" { sum += 1 } }
+    }
+    sum
+}
+
+/// The button for a finding, or nothing.
+priv fn fix_button(p: Project, g: u64, k: u64) -> str {
+    let label = fix_label(p,g,p.brains[g].issues[k])
+    if label == "" { "" } else { kit.button("fix:$g:$k:${p.brains[g].issues[k].code}","wrench",label,kit.Look { tip:"Fix it for me", style:"action" }) }
+}
+
+/// What can be done about a finding: the button that does it, and how to do it by hand.
+priv fn ways_to_fix(a: App, g: u64, k: u64) -> str {
+    let x = a.project.brains[g].issues[k]
+    let button = fix_button(a.project,g,k)
+    if button == "" && x.steps.is_empty() { return "" }
+    let key = "steps/${why_key(a.project.brains[g],x)}"
+    let open = is_open(a,key,false)
+    let by_hand = if x.steps.is_empty() { "" } else { kit.button("fold:$key",if open { "caret-down" } else { "caret-right" },"By hand",kit.Look { style:"quiet" }) }
+    "<div class='line'>$button$by_hand</div>${if open { kit.steps(x.steps) } else { "" }}"
+}

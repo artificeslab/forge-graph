@@ -1,0 +1,250 @@
+namespace scope
+
+//! Ink, comments, what the pointer is doing, other people and the map.
+
+priv fn paint_mark(mut p: Pen, a: App, v: View, m: Mark) {
+    let r = v.rect(mark_rect(m))
+    if !v.sees(r) { return }
+    let z = v.cam.z
+    let color = ink_color(m.color)
+    let width = std.num.max(m.size.to_f64()*z,1.0)
+    let dash = match m.dash { "dash" => width*2.2+3.0*z, "dot" => -(width*1.9+1.0*z), _ => 0.0f64 }
+    let fill = match m.fill { "none" => 0, "solid" => color, _ => fade(color,0.08) }
+    let count = m.points.len()
+    let x = v.x(m.points[0].to_f64())
+    let y = v.y(m.points[1].to_f64())
+    let u = v.x(m.points[count-2].to_f64())
+    let w = v.y(m.points[count-1].to_f64())
+    match m.kind {
+        "text" => {
+            if a.edit.kind != "mark" || a.edit.key != "m:${m.id}" {
+                let size = (m.size*6).to_f64()*z
+                let line = y+size*0.62
+                for t in m.text.split("\n") {
+                    draw_text(mut p,t,x,line,size,!m.light,color,0.0,0.0)
+                    line += size*1.25
+                }
+            }
+        }
+        "box" => {
+            if dash == 0.0 { draw_box(mut p,r,6.0*z,6.0*z,fill,color,width) } else {
+                draw_box(mut p,r,6.0*z,6.0*z,fill,0,0.0)
+                path_start(mut p)
+                path_move(mut p,r.x,r.y)
+                path_line(mut p,r.right(),r.y)
+                path_line(mut p,r.right(),r.bottom())
+                path_line(mut p,r.x,r.bottom())
+                path_close(mut p)
+                path_stroke(mut p,color,width,dash,false)
+            }
+        }
+        "ellipse" => {
+            // Four curves; 0.5523 is the usual fit of a cubic to a quarter circle.
+            let (rx,ry) = (r.w/2.0,r.h/2.0)
+            let (cx,cy) = (r.x+rx,r.y+ry)
+            let (kx,ky) = (rx*0.5523,ry*0.5523)
+            path_start(mut p)
+            path_move(mut p,cx+rx,cy)
+            path_curve(mut p,cx+rx,cy+ky,cx+kx,cy+ry,cx,cy+ry)
+            path_curve(mut p,cx-kx,cy+ry,cx-rx,cy+ky,cx-rx,cy)
+            path_curve(mut p,cx-rx,cy-ky,cx-kx,cy-ry,cx,cy-ry)
+            path_curve(mut p,cx+kx,cy-ry,cx+rx,cy-ky,cx+rx,cy)
+            path_close(mut p)
+            path_fill(mut p,fill)
+            path_stroke(mut p,color,width,dash,false)
+        }
+        "arrow" => {
+            let l = std.num.max(std.f64.sqrt((u-x)*(u-x)+(w-y)*(w-y)),1.0)
+            let (dx,dy) = ((u-x)/l,(w-y)/l)
+            let head = std.num.min(width*3.0+6.0*z,l*0.6)
+            path_start(mut p)
+            path_move(mut p,x,y)
+            path_line(mut p,u-dx*head*0.6,w-dy*head*0.6)
+            path_stroke(mut p,color,width,dash,false)
+            path_start(mut p)
+            path_move(mut p,u,w)
+            path_line(mut p,u-dx*head-dy*head*0.55,w-dy*head+dx*head*0.55)
+            path_line(mut p,u-dx*head+dy*head*0.55,w-dy*head-dx*head*0.55)
+            path_close(mut p)
+            path_fill(mut p,color)
+        }
+        _ => {
+            path_start(mut p)
+            path_move(mut p,x,y)
+            // Curve through the middles of the drawn points, so a hand's line comes out smooth.
+            let i: u64 = 2
+            let (px,py) = (x,y)
+            let (sx,sy) = (x,y)
+            while i+1 < count {
+                let nx = v.x(m.points[i].to_f64())
+                let ny = v.y(m.points[i+1].to_f64())
+                let (mx,my) = ((px+nx)/2.0,(py+ny)/2.0)
+                path_curve(mut p,sx+(px-sx)*0.667,sy+(py-sy)*0.667,mx+(px-mx)*0.667,my+(py-my)*0.667,mx,my)
+                sx = mx
+                sy = my
+                px = nx
+                py = ny
+                i += 2
+            }
+            path_line(mut p,u+0.01,w)
+            path_stroke(mut p,if m.kind == "highlight" { fade(color,0.3) } else { color },width,dash,false)
+        }
+    }
+    if a.picked("m:${m.id}") { draw_box(mut p,r.grow(6.0),5.0,5.0,0,PICK,1.5) }
+    else if a.hot == "m:${m.id}" { draw_box(mut p,r.grow(6.0),5.0,5.0,0,fade(PICK,0.45),1.0) }
+}
+
+priv fn initial(name: str) -> str {
+    if name == "" { return "?" }
+    let end: u64 = 1
+    while end < name.len() && !name.is_char_boundary(end) { end += 1 }
+    std.text.upper(name[0..end].clone())
+}
+
+/// A comment is a marker with its author's initial, and a count once there are replies.
+priv fn paint_comment(mut p: Pen, a: App, v: View, b: Brain, s: Scene, c: Comment) {
+    if c.done && a.panel != "comments" && !a.picked("c:${c.id}") { return }
+    let .Some((x,y)) = comment_spot(b,s,c) else { return }
+    let (sx,sy) = (v.x(x)-2.0,v.y(y)+6.0)
+    if sx < -30.0 || sy < -30.0 || sx > v.w+30.0 || sy > v.h+30.0 { return }
+    let color = if c.done { 0x5d6b7cff } else { ink_color(c.color) }
+    let picked = a.picked("c:${c.id}")
+    draw_shadow(mut p,Rect { x:sx-DOT, y:sy-DOT, w:DOT*2.0, h:DOT*2.0 },DOT,10.0,3.0,0x00000090)
+    path_start(mut p)
+    path_move(mut p,sx-DOT,sy)
+    path_line(mut p,sx-DOT,sy+DOT)
+    path_line(mut p,sx,sy+DOT)
+    path_close(mut p)
+    path_fill(mut p,color)
+    draw_disc(mut p,sx,sy,DOT,color,if picked { 0xffffffff } else { GROUND },if picked { 2.5 } else { 1.5 })
+    let replies: u64 = 0
+    for r in b.comments { if r.parent == c.id { replies += 1 } }
+    draw_text(mut p,initial(c.author),sx,sy+0.5,12.5,true,0x0b0e14ff,1.0,0.0)
+    if replies > 0 {
+        draw_disc(mut p,sx+DOT-1.0,sy-DOT+3.0,7.0,0xe8edf4ff,GROUND,1.5)
+        draw_text(mut p,"${replies+1}",sx+DOT-1.0,sy-DOT+3.5,9.0,true,GROUND,1.0,0.0)
+    }
+}
+
+priv fn paint_gesture(mut p: Pen, a: App, v: View, b: Brain, s: Scene) {
+    let (mx,my) = (a.mx,a.my)
+    match a.drag.kind {
+        "box" => {
+            let r = v.rect(span(a.drag.x,a.drag.y,a.gx(mx),a.gy(my)))
+            draw_box(mut p,r,2.0,2.0,fade(PICK,0.1),fade(PICK,0.8),1.0)
+        }
+        "frame" => {
+            let r = v.rect(span(a.drag.x,a.drag.y,a.gx(mx),a.gy(my)))
+            draw_box(mut p,r,10.0,10.0,fade(DIM,0.08),DIM,1.0)
+        }
+        "wire" => paint_loose_wire(mut p,a,v,b,s)
+        "cut" | "tie" => {
+            path_start(mut p)
+            path_move(mut p,v.x(a.drag.x),v.y(a.drag.y))
+            path_line(mut p,mx,my)
+            path_stroke(mut p,if a.drag.kind == "cut" { BAD } else { TEXT },2.0,6.0,false)
+        }
+        "ink" => {
+            if a.drag.points.len() >= 4 {
+                let m = drawn(a,"",a.tool,a.drag.points)
+                paint_mark(mut p,a,v,m)
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Where a pin is: on its node, or on the collapsed group it's in.
+priv fn socket_spot(b: Brain, s: Scene, i: u64, j: u64) -> (f64, f64) {
+    let q = b.nodes[i].pins[j]
+    if s.folded[i] is .Some(g) {
+        for o in s.ports {
+            if o.group == g && o.node == i && o.pin == j { return (pin_x(s.boxes[g],o.input),s.boxes[g].y+row_y(o.row).to_f64()) }
+        }
+    }
+    let n = b.nodes[i]
+    (pin_x(node_rect(n),q.input),(n.y+row_y(q.row)).to_f64())
+}
+
+priv fn paint_loose_wire(mut p: Pen, a: App, v: View, b: Brain, s: Scene) {
+    let .Some(i) = b.find(a.drag.node) else { return }
+    let .Some(j) = b.nodes[i].pin(a.drag.pin,a.drag.input) else { return }
+    let (x,y) = socket_spot(b,s,i,j)
+    let (u,w) = (a.gx(a.mx),a.gy(a.my))
+    if a.hot_pin != "" {
+        if pin_at(b,s,u,w,20.0/v.cam.z) is .Some((n,k)) {
+            let spot = socket_spot(b,s,n,k)
+            u = spot.0
+            w = spot.1
+        }
+    }
+    let c = if a.drag.input { bend(u,w,x,y) } else { bend(x,y,u,w) }
+    let path: Vec<Curve> = [c]
+    let color = b.nodes[i].pins[j].color
+    trace_path(mut p,v,path)
+    path_stroke(mut p,GROUND,5.5,0.0,false)
+    path_stroke(mut p,color,2.8,if a.hot_pin == "" { 7.0 } else { 0.0 },false)
+    draw_disc(mut p,v.x(u),v.y(w),4.0,color,GROUND,1.5)
+}
+
+/// Where the others are looking and what they've picked.
+priv fn paint_peers(mut p: Pen, a: App, v: View, b: Brain) {
+    for q in a.peers {
+        if q.brain != b.id { continue }
+        let color = ink_color(q.color)
+        for key in q.pick {
+            if !key.starts_with("n:") { continue }
+            let .Some(i) = b.find(key[2..key.len()].clone()) else { continue }
+            draw_box(mut p,v.rect(node_rect(b.nodes[i])).grow(3.0),11.0*v.cam.z,11.0*v.cam.z,0,color,1.6)
+        }
+        if q.model { continue }
+        let (x,y) = (v.x(q.x.to_f64()),v.y(q.y.to_f64()))
+        path_start(mut p)
+        path_move(mut p,x,y)
+        path_line(mut p,x+4.5,y+16.0)
+        path_line(mut p,x+8.0,y+9.5)
+        path_line(mut p,x+15.0,y+8.0)
+        path_close(mut p)
+        path_fill(mut p,color)
+        path_stroke(mut p,GROUND,1.2,0.0,false)
+        let name = if q.name == "" { "Guest" } else { q.name.clone() }
+        let w = text_width(name,11.0,true)+12.0
+        draw_box(mut p,Rect { x:x+12.0, y:y+15.0, w, h:18.0 },6.0,6.0,color,0,0.0)
+        draw_text(mut p,name,x+18.0,y+24.5,11.0,true,GROUND,0.0,0.0)
+    }
+}
+
+/// The map in the corner: its place on the screen, and the graph it shows.
+priv fn map_box(a: App) -> Rect { Rect { x:a.w-196.0, y:a.h-172.0, w:180.0, h:112.0 } }
+
+priv fn map_world(a: App, b: Brain, s: Scene) -> Rect {
+    let cam = a.camera()
+    let seen = Rect { x:cam.x, y:cam.y, w:a.w/cam.z, h:a.h/cam.z }
+    let all = extent(b,s,[]) ?? seen
+    all.grow(60.0)
+}
+
+priv fn paint_map(mut p: Pen, a: App, b: Brain, s: Scene) {
+    if b.nodes.len() < 2 || !a.sel.is_empty() && a.w < 1100.0 { return }
+    let r = map_box(a)
+    let world = map_world(a,b,s)
+    let k = std.num.min((r.w-12.0)/world.w,(r.h-12.0)/world.h)
+    let ox = r.x+(r.w-world.w*k)/2.0
+    let oy = r.y+(r.h-world.h*k)/2.0
+    draw_box(mut p,r,9.0,9.0,0x11161ff0,EDGE,1.0)
+    clip_to(mut p,r)
+    for i in 0..b.nodes.len() {
+        if s.folded[i].is_some() { continue }
+        let n = b.nodes[i]
+        let q = Rect { x:ox+(n.x.to_f64()-world.x)*k, y:oy+(n.y.to_f64()-world.y)*k, w:std.num.max(n.w.to_f64()*k,2.0), h:std.num.max(n.h.to_f64()*k,1.5) }
+        draw_box(mut p,q,1.0,1.0,if a.picked("n:${n.id}") { PICK } else { fade(kind_color(a.colors,n),0.75) },0,0.0)
+    }
+    for g in 0..b.groups.len() {
+        if !b.groups[g].collapsed { continue }
+        let o = s.boxes[g]
+        draw_box(mut p,Rect { x:ox+(o.x-world.x)*k, y:oy+(o.y-world.y)*k, w:o.w*k, h:o.h*k },1.0,1.0,0xab8bfac0,0,0.0)
+    }
+    let cam = a.camera()
+    draw_box(mut p,Rect { x:ox+(cam.x-world.x)*k, y:oy+(cam.y-world.y)*k, w:a.w/cam.z*k, h:a.h/cam.z*k },2.0,2.0,0xffffff12,0xffffff70,1.0)
+    clip_end(mut p)
+}

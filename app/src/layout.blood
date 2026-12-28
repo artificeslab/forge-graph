@@ -1,0 +1,128 @@
+namespace scope
+
+//! Tidy: nodes in columns by what feeds them, each event's string kept together, and rows
+//! ordered so wires cross little.
+
+priv const GAP_X: i64 = 96
+priv const GAP_Y: i64 = 48
+
+/// Lay out the chosen nodes, or all of them. The result starts where the nodes did.
+pub fn tidy(mut b: Brain, only: Vec<u64>) {
+    let count = b.nodes.len()
+    let chosen = Vec.filled<bool>(count,only.is_empty())
+    for i in only { chosen[i] = true }
+    let any = chosen.find_index({ x => x })
+    let .Some(first) = any else { return }
+    let left = b.nodes[first].x
+    let top = b.nodes[first].y
+    for i in 0..count {
+        if !chosen[i] { continue }
+        left = std.num.min(left,b.nodes[i].x)
+        top = std.num.min(top,b.nodes[i].y)
+    }
+    let island = islands(b,chosen)
+    let depth = columns(b,chosen)
+    let done = Set.new<u64>()
+    let order = [i for i in 0..count if chosen[i]]
+    order.sort_by({ i, j => std.Ord.cmp((b.nodes[i].y,b.nodes[i].x),(b.nodes[j].y,b.nodes[j].x)) })
+    let y = top
+    for i in order {
+        if !done.insert(island[i]) { continue }
+        let members = [j for j in order if island[j] == island[i]]
+        y = place(mut b,members,depth,left,y) + GAP_Y*2
+    }
+}
+
+/// Nodes joined by any wire share a number.
+priv fn islands(b: Brain, chosen: Vec<bool>) -> Vec<u64> {
+    let group = Vec.from_fn(b.nodes.len(),{ i => i })
+    for _ in 0..b.nodes.len() {
+        let moved = false
+        for w in b.wires {
+            if !w.whole || !chosen[w.from] || !chosen[w.to] { continue }
+            let low = std.num.min(group[w.from],group[w.to])
+            if group[w.from] != low || group[w.to] != low {
+                group[w.from] = low
+                group[w.to] = low
+                moved = true
+            }
+        }
+        if !moved { break }
+    }
+    group
+}
+
+/// How many wires come before each node, at most. Rings are broken where they're first met.
+priv fn columns(b: Brain, chosen: Vec<bool>) -> Vec<u64> {
+    let count = b.nodes.len()
+    let depth = Vec.filled<u64>(count,0)
+    let waiting = Vec.filled<u64>(count,0)
+    let placed = Vec.filled<bool>(count,false)
+    for w in b.wires { if w.whole && chosen[w.from] && chosen[w.to] && w.from != w.to { waiting[w.to] += 1 } }
+    for _ in 0..count {
+        let next = count
+        for i in 0..count {
+            if placed[i] || !chosen[i] { continue }
+            if waiting[i] == 0 { next = i; break }
+            if next == count { next = i }
+        }
+        if next == count { break }
+        placed[next] = true
+        for w in b.wires {
+            if !w.whole || w.from != next || placed[w.to] || !chosen[w.to] { continue }
+            if waiting[w.to] > 0 { waiting[w.to] -= 1 }
+            depth[w.to] = std.num.max(depth[w.to],depth[next]+1)
+        }
+    }
+    // A node that only computes sits just before what uses it, not at the far left.
+    for _ in 0..count {
+        let moved = false
+        for i in 0..count {
+            if !chosen[i] || b.nodes[i].kind != "data" { continue }
+            let near = std.u64.MAX
+            for w in b.wires { if w.whole && w.from == i && chosen[w.to] && w.to != i { near = std.num.min(near,depth[w.to]) } }
+            if near != std.u64.MAX && near > depth[i]+1 { depth[i] = near-1; moved = true }
+        }
+        if !moved { break }
+    }
+    depth
+}
+
+/// Put one island at `x`, `y`. Gives back where it ends.
+priv fn place(mut b: Brain, members: Vec<u64>, depth: Vec<u64>, x: i64, y: i64) -> i64 {
+    let last: u64 = 0
+    for i in members { last = std.num.max(last,depth[i]) }
+    let end = y
+    let col_x = x
+    for d in 0..last+1 {
+        let column = [i for i in members if depth[i] == d]
+        if column.is_empty() { continue }
+        // Each node aims for the height of what feeds it.
+        let aim = Map.new<u64,i64>()
+        for i in column {
+            let total: i64 = 0
+            let n: i64 = 0
+            for w in b.wires {
+                if !w.whole || w.to != i || !members.contains(w.from) || depth[w.from] >= d { continue }
+                let pull: i64 = if w.ty == "exec" { 3 } else { 1 }
+                total += pull*(b.nodes[w.from].y + row_y(b.nodes[w.from].pins[w.out].row) - row_y(b.nodes[i].pins[w.into].row))
+                n += pull
+            }
+            aim.insert(i,if n == 0 { if d == 0 { b.nodes[i].y } else { y } } else { total/n })
+        }
+        column.sort_by({ i, j => std.Ord.cmp(aim.lookup(i) ?? 0,aim.lookup(j) ?? 0) })
+        let width: i64 = 0
+        let floor = y
+        for i in column {
+            let want = if d == 0 { floor } else { std.num.max(aim.lookup(i) ?? y,floor) }
+            b.nodes[i].x = snap(col_x)
+            b.nodes[i].y = snap(want)
+            if b.nodes[i].y < floor { b.nodes[i].y += GRID }
+            floor = b.nodes[i].y + b.nodes[i].h + GAP_Y
+            width = std.num.max(width,b.nodes[i].w)
+            end = std.num.max(end,b.nodes[i].y+b.nodes[i].h)
+        }
+        col_x += width+GAP_X
+    }
+    end
+}

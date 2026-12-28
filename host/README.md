@@ -1,0 +1,110 @@
+# Hosting Forge graph
+
+How to run your own. People paste a Waypoint link, see what's wrong with the script, and fix it together. Nobody needs an
+account.
+
+## Host it
+
+**Docker**
+
+```bash
+docker compose up -d                                             # http://localhost:8080
+DOMAIN=graph.example.com docker compose --profile https up -d    # https, with its certificate
+```
+
+**Without Docker**, on any Linux with `curl`
+
+```bash
+./forge-graph                 # http://localhost:8080
+PORT=9000 ./forge-graph
+```
+
+`forge-graph.service` keeps it running with systemd. Behind your own nginx or Caddy, pass it `Host` and
+`X-Forwarded-Proto`, or set `URL`.
+
+Settings are environment variables, or lines in a file called `.env` beside `compose.yaml`:
+
+| Setting | Is | Usual |
+| --- | --- | --- |
+| `PORT` | Where it listens | `8080` |
+| `HOST` | The one address it listens on, like `127.0.0.1` behind a proxy | all of them |
+| `DATA` | The folder projects are kept in. Copy it to back up | `data` beside the program |
+| `URL` | Its public address, when links come out wrong | what the browser asked for |
+| `BOT_KEY` | A secret bots must send. Set it if the server is public | none |
+| `MAX_MB` | The most all projects may take | `2048` |
+| `LLM_URL`, `LLM_MODEL`, `LLM_KEY` | Your model, below | none |
+| `LLM_PER_HOUR` | How many questions it answers in an hour | `60` |
+
+A project's link is its only key: whoever has it can read and change the project. Links can't be guessed.
+
+**Update:** put the new files over the old ones and start it again. Open pages ask to refresh.
+
+**Pictures:** the game's icons and sounds aren't included. Put your own `icons` and `sounds` folders in `site`
+to show them; without them there are dots.
+
+## Your model
+
+Two ways, and both can be used at once.
+
+**It answers in the page.** Give the server any model with an OpenAI-style chat API (OpenAI, OpenRouter,
+Ollama, LM Studio, vLLM…). **Ask** then gets an **Ask** button: the model looks through the graph with the
+tools below and answers in a comment, and it can fix the graph if it's asked to. Everyone can undo that.
+
+```bash
+LLM_URL=http://localhost:11434/v1 LLM_MODEL=qwen3:32b ./forge-graph
+LLM_URL=https://openrouter.ai/api/v1 LLM_MODEL=… LLM_KEY=… ./forge-graph
+```
+
+**Yours joins over MCP.** The address is the server's, with `/mcp`:
+
+- `/mcp/<project>` is one project. **Ask › Connect** in the page gives the line for Claude Code.
+- `/mcp` is all of them, for a bot's model. It also has `new_project`, which takes a Waypoint link.
+
+With `BOT_KEY` set, `/mcp` needs the header `Authorization: Bearer <key>`. One project's address doesn't.
+
+## Your bot
+
+Send the text of a post. If there's a Waypoint link in it, a project is made and the answer says what's wrong.
+
+```bash
+curl https://graph.example.com/api/projects \
+  -H 'Content-Type: application/json' -H 'Authorization: Bearer <BOT_KEY>' \
+  -d '{"text": "https://www.halowaypoint.com/halo-infinite/ugc/modes/…", "question": "The hill never moves", "by": "Ann"}'
+```
+
+```json
+{
+  "id": "spj9ze9iffgyejjw",
+  "url": "https://graph.example.com/p/spj9ze9iffgyejjw",
+  "name": "Firefight:King of the Hill", "brains": 2, "nodes": 165, "errors": 1, "warnings": 0,
+  "problems": [{"level": "error", "title": "Object input not connected", "text": "…", "node": "Set Player.lastPersonalScore", "brain": "Mode Brain 1", "url": "…#167"}],
+  "post": "**Firefight:King of the Hill** · 2 brains, 165 nodes\n1 error…"
+}
+```
+
+`post` is ready to send to Discord. `question` and `by` can be left out; the question is shown on the graph.
+Something that can't be opened gives `{"error": "…"}`, which is also fit to show.
+
+With discord.js, a thread for each script posted:
+
+```js
+client.on('messageCreate', async m => {
+  if (m.author.bot || !m.content.includes('halowaypoint.com')) return;
+  const r = await fetch(`${GRAPH}/api/projects`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', Authorization: `Bearer ${BOT_KEY}`},
+    body: JSON.stringify({text: m.content, by: m.author.displayName}),
+  }).then(r => r.json());
+  if (r.error) return m.reply(r.error);
+  const thread = await m.startThread({name: r.name.slice(0, 100)});
+  await thread.send(r.post);
+});
+```
+
+| Call | Gives |
+| --- | --- |
+| `POST /api/projects` | A new project, as above |
+| `GET /api/projects/<id>` | The same for one as it is now, with who has been in it (`people`) and how many are there (`here`) |
+| `POST /api/projects/<id>/tools/<tool>` | What a tool says: `{"text": "…"}`. Send its arguments as JSON |
+| `GET /api/tools` | The tools, as `tools` for an OpenAI-style chat API: hand them to your bot's model and pass its calls to the address above |
+| `GET /version` | That it's running |

@@ -1,0 +1,28 @@
+# docker compose up -d                                  → http://localhost:8080
+# DOMAIN=graph.example.com docker compose --profile https up -d   → https://graph.example.com
+services:
+  graph:
+    build: .
+    restart: unless-stopped
+    ports: ["${PORT:-8080}:8080"]
+    volumes: ["data:/data"]
+    mem_limit: 512m
+    environment:
+      URL: ${URL:-}
+      BOT_KEY: ${BOT_KEY:-}
+      MAX_MB: ${MAX_MB:-2048}
+      LLM_URL: ${LLM_URL:-}
+      LLM_KEY: ${LLM_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_PER_HOUR: ${LLM_PER_HOUR:-60}
+  # Gets and renews the certificate by itself. The domain must point at this machine.
+  https:
+    image: caddy:2-alpine
+    profiles: [https]
+    restart: unless-stopped
+    command: caddy reverse-proxy --from ${DOMAIN:-localhost} --to graph:8080
+    ports: ["80:80", "443:443"]
+    volumes: ["caddy:/data"]
+volumes:
+  data:
+  caddy:

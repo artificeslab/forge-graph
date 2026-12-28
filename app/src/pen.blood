@@ -1,0 +1,96 @@
+namespace scope
+
+//! The list of shapes the page draws: numbers for one canvas, in screen pixels, with the
+//! words beside them. `browser.js` knows these codes and nothing about graphs.
+
+pub struct Pen {
+    ops: Vec<f64> = []
+    words: Vec<str> = []
+}
+
+/// `c` at a share of its own strength.
+pub fn fade(c: u32, by: f64) -> u32 { c/256*256 + ((c%256).to_f64()*std.num.clamp(by,0.0,1.0)).to_u32() }
+
+priv fn channel(a: u32, b: u32, unit: u32, share: f64) -> u32 {
+    let x = (a/unit%256).to_f64()
+    let y = (b/unit%256).to_f64()
+    (x+(y-x)*share+0.5).to_u32()*unit
+}
+
+/// `a` with `share` of `b` in it.
+pub fn mix(a: u32, b: u32, share: f64) -> u32 {
+    channel(a,b,16777216,share) + channel(a,b,65536,share) + channel(a,b,256,share) + channel(a,b,1,share)
+}
+
+priv fn add(mut p: Pen, code: f64, values: [f64]) {
+    p.ops.push(code)
+    for v in values { p.ops.push(v) }
+}
+
+priv fn word(mut p: Pen, text: str) -> f64 {
+    p.words.push(text.replace("\n"," "))
+    (p.words.len()-1).to_f64()
+}
+
+/// A box: corner radius at the top and at the bottom, then fill, line and line width.
+pub fn draw_box(mut p: Pen, r: Rect, top: f64, bottom: f64, fill: u32, line: u32, width: f64) {
+    add(mut p,1.0,[r.x,r.y,r.w,r.h,top,bottom,fill.to_f64(),line.to_f64(),width])
+}
+
+pub fn draw_shadow(mut p: Pen, r: Rect, radius: f64, blur: f64, drop: f64, color: u32) {
+    add(mut p,2.0,[r.x,r.y,r.w,r.h,radius,blur,drop,color.to_f64()])
+}
+
+pub fn path_start(mut p: Pen) { p.ops.push(3.0) }
+pub fn path_move(mut p: Pen, x: f64, y: f64) { add(mut p,4.0,[x,y]) }
+pub fn path_line(mut p: Pen, x: f64, y: f64) { add(mut p,5.0,[x,y]) }
+pub fn path_curve(mut p: Pen, a: f64, b: f64, c: f64, d: f64, x: f64, y: f64) { add(mut p,6.0,[a,b,c,d,x,y]) }
+pub fn path_close(mut p: Pen) { p.ops.push(7.0) }
+
+/// Stroke the path. `dash` 0 is solid, below 0 is dots that far apart, and `flow` makes the dashes run along it.
+pub fn path_stroke(mut p: Pen, color: u32, width: f64, dash: f64, flow: bool) {
+    add(mut p,8.0,[color.to_f64(),width,dash,if flow { 1.0 } else { 0.0 }])
+}
+
+pub fn path_fill(mut p: Pen, color: u32) { add(mut p,9.0,[color.to_f64()]) }
+
+/// Words on one line, their middle at `y`. `side` is 0 left, 1 middle, 2 right. Longer than
+/// `room` ends in an ellipsis; 0 is no limit.
+pub fn draw_text(mut p: Pen, text: str, x: f64, y: f64, size: f64, heavy: bool, color: u32, side: f64, room: f64) {
+    let at = word(mut p,text)
+    add(mut p,10.0,[at,x,y,size,if heavy { 600.0 } else { 400.0 },color.to_f64(),side,room])
+}
+
+pub fn draw_disc(mut p: Pen, x: f64, y: f64, r: f64, fill: u32, line: u32, width: f64) {
+    add(mut p,11.0,[x,y,r,fill.to_f64(),line.to_f64(),width])
+}
+
+/// An icon of the kit, its middle at `x`, `y`.
+pub fn draw_icon(mut p: Pen, name: str, x: f64, y: f64, size: f64, color: u32) {
+    let at = word(mut p,name)
+    add(mut p,12.0,[at,x,y,size,color.to_f64()])
+}
+
+pub fn draw_dots(mut p: Pen, x: f64, y: f64, gap: f64, r: f64, color: u32) {
+    add(mut p,13.0,[x,y,gap,r,color.to_f64()])
+}
+
+/// A box that goes from one colour at its left to another at its right.
+pub fn draw_blend(mut p: Pen, r: Rect, top: f64, bottom: f64, left: u32, right: u32) {
+    add(mut p,16.0,[r.x,r.y,r.w,r.h,top,bottom,left.to_f64(),right.to_f64()])
+}
+
+/// One of the game's icons, by number, in a colour. A dot when the page has no artwork.
+pub fn draw_picture(mut p: Pen, name: str, x: f64, y: f64, size: f64, color: u32) {
+    let at = word(mut p,name)
+    add(mut p,17.0,[at,x,y,size,color.to_f64()])
+}
+
+pub fn clip_to(mut p: Pen, r: Rect) { add(mut p,14.0,[r.x,r.y,r.w,r.h]) }
+pub fn clip_end(mut p: Pen) { p.ops.push(15.0) }
+
+test "colours mix and fade" {
+    assert mix(0x000000ff,0xffffffff,0.0) == 0x000000ff
+    assert mix(0x000000ff,0xffffffff,1.0) == 0xffffffff
+    assert fade(0x112233ff,0.5) == 0x1122337f
+}

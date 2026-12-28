@@ -1,0 +1,210 @@
+namespace scope
+
+//! Opening a file: a saved project, one graph of it, a saved review, or a map, mode
+//! or prefab as the game stores it (`.mvar`).
+
+priv fn game_node(v: std.json.Value, c: Catalog, names: Bindings) -> Node {
+    let n = blank(c,read(v,"m_nodeID"),read(v,"m_nodeType"))
+    if v.get_view("m_metadata") is .Some(metadata) {
+        for i in 0..metadata.len() {
+            let .Some(entry) = metadata.at_view(i) else { break }
+            if read(entry,"label") != "Position" { continue }
+            n.x = point(entry,"positionX")
+            n.y = point(entry,"positionY")
+            break
+        }
+    }
+    n.note = read(v,"m_nodeName")
+    fill_values(mut n,v,c,names.strings)
+    n.raw = "{\"game\":${if v.get_view("m_implementationNodeData") is .Some(x) { x.encode() } else { "null" }}}"
+    n
+}
+
+priv fn joined(name: str) -> str { name.replace(" ","").replace("_","") }
+
+/// A pin by Halo's name for it. The files write some with a space the catalogue doesn't, or the
+/// other way round (NavMarker, SpawnOrder).
+priv fn game_pin(n: Node, name: str, input: bool) -> Option<u64> {
+    let exact = n.pins.find_index({ p => p.input == input && p.alias == name })
+    if exact.is_some() { return exact }
+    n.pins.find_index({ p => p.input == input && joined(p.alias) == joined(name) })
+}
+
+/// A wire of a game file names pins as Halo does.
+priv fn game_wire(v: std.json.Value, b: Brain, places: Map<str,u64>) -> Wire {
+    let w = Wire { source:read(v,"m_originNode"), output:read(v,"m_originPin"), target:read(v,"m_destinationNode"), input:read(v,"m_destinationPin") }
+    if places.lookup(w.source) is .Some(s) {
+        if game_pin(b.nodes[s],w.output,false) is .Some(j) { w.output = b.nodes[s].pins[j].id.clone() }
+    }
+    if places.lookup(w.target) is .Some(t) {
+        if game_pin(b.nodes[t],w.input,true) is .Some(j) { w.input = b.nodes[t].pins[j].id.clone() }
+    }
+    w
+}
+
+priv fn read_brain(g: std.json.Value, at: u64, c: Catalog, names: Bindings) -> Brain fails { std.Malformed } {
+    let game = g.get_view("Nodes") is .Some(x) && x.is_array()
+    let .Some(nodes) = g.get_view(if game { "Nodes" } else { "nodes" }) else { fail std.Malformed { at } }
+    let wires = g.get_view(if game { "Connections" } else { "edges" })
+    if !nodes.is_array() || nodes.len() > 2048 || wires is .Some(w) && (!w.is_array() && !w.is_null() || w.len() > 8192) { fail std.Malformed { at } }
+    let id = read(g,"id")
+    let name = read(g,"name")
+    let b = Brain { id:if id == "" { "brain-${at+1}" } else { id.clone() }, name:if name == "" { "Brain ${at+1}" } else { name.clone() }, kind:read(g,"kind") }
+    let seen = Set.new<str>()
+    for i in 0..nodes.len() {
+        let .Some(v) = nodes.at_view(i) else { continue }
+        if v.is_null() { continue }
+        let n = if game { game_node(v,c,names) } else { node_from(v,c,names) }
+        if n.id == "" || n.def == "" || !seen.insert(n.id.clone()) { fail std.Malformed { at:i } }
+        b.nodes.push(move n)
+    }
+    // The game's graph is laid out 2.5 times wider than ours.
+    if game {
+        let left = std.i64.MAX
+        let top = std.i64.MAX
+        for n in b.nodes { left = std.num.min(left,n.x); top = std.num.min(top,n.y) }
+        for n in mut b.nodes { n.x = (n.x-left)*2/5; n.y = (n.y-top)*2/5 }
+    }
+    let places = Map.new<str,u64>()
+    for i in 0..b.nodes.len() { places.insert(b.nodes[i].id.clone(),i) }
+    if wires is .Some(list) {
+        for i in 0..list.len() {
+            let .Some(v) = list.at_view(i) else { continue }
+            if v.is_null() { continue }
+            b.wires.push(if game { game_wire(v,b,places) } else { wire_from(v) })
+        }
+    }
+    for (list,mark) in [("ties","t:"),("frames","f:"),("groups","g:"),("marks","m:"),("comments","c:")] {
+        let .Some(items) = g.get_view(list) else { continue }
+        if !items.is_array() { continue }
+        for i in 0..items.len() {
+            let .Some(v) = items.at_view(i) else { continue }
+            put(mut b,"$mark${read(v,"id")}",v.encode(),c,names)
+        }
+    }
+    name_objects(mut b,names)
+    settle(mut b)
+    if stacked(b) { tidy(mut b,[]) } else if game { spread(mut b) }
+    b
+}
+
+/// Every node in one spot: the file has no layout of its own.
+priv fn stacked(b: Brain) -> bool {
+    if b.nodes.len() < 2 { return false }
+    for n in b.nodes { if n.x != b.nodes[0].x || n.y != b.nodes[0].y { return false } }
+    true
+}
+
+/// Say on each Object Reference which of the map's objects it is.
+priv fn name_objects(mut b: Brain, names: Bindings) {
+    if names.objects.is_empty() { return }
+    for n in mut b.nodes {
+        if n.def != "object-reference" || n.value("forge_object") != "" { continue }
+        let at = place_of(names.table,(try std.num.parse_i64(n.value("entryid"))).ok() ?? -1)
+        if at < 0 { continue }
+        let name = if at < names.objects.len().to_i64() { names.objects[at.to_u64()].clone() } else { "" }
+        if name == "" { continue }
+        for p in mut n.pins { if p.id == "forge_object" { p.value = name.clone() } }
+    }
+}
+
+/// The type number of a Mode Brain in a map; the other brains are Script Brains.
+priv const MODE_BRAIN: i64 = 1100828142
+
+/// A brain's name, where it was given one: not just its object type's.
+priv fn given_name(f: Contents, i: u64, names: Vec<str>) -> str {
+    for l in f.folded { if l.at == i.to_i64() && l.name == names[i] { return l.name.trim().clone() } }
+    ""
+}
+
+pub fn load(bytes: [u8], c: Catalog) -> Project fails { std.Malformed } {
+    let input = std.json.Value.parse_bytes(bytes) ?? .Null
+    let root = if input.get_view("project").is_some() { field(input,"project") } else { input }
+    let graphs = Vec.new<std.json.Value>()
+    let titles = Vec.new<str>()
+    let kinds = Vec.new<str>()
+    let names = bindings_of(field(root,"variables"),field(root,"customEvents"))
+    if root.is_null() {
+        let stored = mvar(bytes)?
+        graphs = std.mem.replace(mut stored.graphs,Vec.new<std.json.Value>())
+        names.strings = stored.strings.clone()
+        names.objects = object_names(stored,c.objects)
+        for i in 0..stored.table.len()/2 { names.table.insert(stored.table[2*i],stored.table[2*i+1]) }
+        for id in stored.brains {
+            let at = stored.placed.find_index({ o => id >= 0 && o.brain == id })
+            let sort = if stored.placed.is_empty() { "" } else if at is .Some(i) && stored.placed[i].ty == MODE_BRAIN { "mode" } else { "script" }
+            let given = if at is .Some(i) { given_name(stored,i,names.objects) } else { "" }
+            let usual = if sort == "" { "" } else if sort == "mode" { "Mode Brain ${titles.len()+1}" } else { "Script Brain ${titles.len()+1}" }
+            // Forge's own number for it, when it has one.
+            if at is .Some(i) && given == "" && names.objects[i].starts_with(if sort == "mode" { "Mode Brain " } else { "Script Brain " }) { usual = names.objects[i].clone() }
+            titles.push(if given == "" { usual } else { given })
+            kinds.push(sort)
+        }
+    } else if root.get_view("graphs") is .Some(list) {
+        if !list.is_array() { fail std.Malformed { at:0 } }
+        for i in 0..list.len() { graphs.push(list.at(i) ?? .Null) }
+    } else { graphs.push(root.clone()) }
+    let assets = Map.new<str,str>()
+    let listed = field(root,"assets")
+    if listed.is_array() {
+        for i in 0..listed.len() { assets.insert(read(listed.at(i) ?? .Null,"id"),read(listed.at(i) ?? .Null,"name")) }
+    }
+    let p = Project { name:read(root,"name") }
+    if field(root,"variables").is_array() { p.variables = field(root,"variables").encode() }
+    if field(root,"customEvents").is_array() { p.events = field(root,"customEvents").encode() }
+    let ids = Set.new<str>()
+    for i in 0..graphs.len() {
+        let b = read_brain(graphs[i],i,c,names)?
+        // A game file lists brains nothing was ever put in.
+        if root.is_null() && b.nodes.is_empty() && graphs.len() > 1 { continue }
+        if titles.get_cloned(i) is .Some(title) && title != "" { b.name = title }
+        if kinds.get_cloned(i) is .Some(kind) && kind != "" { b.kind = kind }
+        b.asset = assets.lookup(read(graphs[i],"assetId")) ?? ""
+        if !ids.insert(b.id.clone()) { b.id = "${b.id}-${i+1}" }
+        p.brains.push(move b)
+    }
+    if p.brains.is_empty() { fail std.Malformed { at:0 } }
+    check_project(mut p)
+    p
+}
+
+/// A game file that opens and has no scripts in it.
+pub fn scriptless(bytes: [u8]) -> bool {
+    let read: Option<Contents> = try mvar(bytes)
+    if read is .Some(f) { f.graphs.is_empty() } else { false }
+}
+
+/// The project as a file, with the ink and comments beside the graphs.
+pub fn save(p: Project) -> str {
+    let assets = Vec.new<str>()
+    for b in p.brains { if b.asset != "" && !assets.contains(b.asset) { assets.push(b.asset.clone()) } }
+    let files = [ "{\"id\":${quoted("a_$name")},\"name\":${quoted(name)}}" for name in assets ]
+    let out = "{\"schemaVersion\":1,\"name\":${quoted(p.name)},\"assets\":[${std.text.join(files,",")}],\"graphs\":["
+    for i in 0..p.brains.len() {
+        if i > 0 { out.push(",") }
+        write_brain(mut out,p.brains[i])
+    }
+    out.push("],\"variables\":${list_text(p.variables)},\"customEvents\":${list_text(p.events)}}")
+    out
+}
+
+priv fn list_text(s: str) -> str { if (try std.json.Value.parse(s)).is_ok() { s.clone() } else { "null" } }
+
+priv fn write_brain(mut out: str, b: Brain) {
+    out.push("{\"id\":${quoted(b.id)},\"name\":${quoted(b.name)},\"kind\":${quoted(if b.kind == "" { "mode" } else { b.kind.clone() })}")
+    if b.asset != "" { out.push(",\"assetId\":${quoted("a_${b.asset}")}") }
+    write_list(mut out,"nodes",[ node_json(n) for n in b.nodes ])
+    write_list(mut out,"edges",[ wire_json(w) for w in b.wires ])
+    write_list(mut out,"ties",[ tie_json(t).encode() for t in b.ties ])
+    write_list(mut out,"frames",[ std.json.encode(f) for f in b.frames ])
+    write_list(mut out,"groups",[ group_json(g).encode() for g in b.groups ])
+    if !b.marks.is_empty() { write_list(mut out,"marks",[ std.json.encode(m) for m in b.marks ]) }
+    if !b.comments.is_empty() { write_list(mut out,"comments",[ std.json.encode(m) for m in b.comments ]) }
+    out.push("}")
+}
+
+priv fn write_list(mut out: str, name: str, items: Vec<str>) {
+    out.push(",\"$name\":[")
+    for i in 0..items.len() { if i > 0 { out.push(",") }; out.push(items[i]) }
+    out.push("]")
+}

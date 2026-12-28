@@ -1,0 +1,10 @@
+namespace kit
+
+/// Escape file text, including strings used in title and value attributes.
+pub fn esc(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+}
+
+test "untrusted labels stay text" {
+    assert esc("<x '&\"") == "&lt;x &#39;&amp;&quot;"
+}

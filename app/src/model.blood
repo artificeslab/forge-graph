@@ -1,0 +1,262 @@
+namespace scope
+
+//! The document: what a file holds, and what is worked out from it once per change.
+//! Everything packs to bytes, because the whole app is one function from state to state.
+
+@derive(bind.Pack)
+pub struct Pin {
+    id: str
+    label: str
+    /// The name Halo's own files use for the pin.
+    alias: str
+    ty: str
+    input: bool
+    required: bool = false
+    /// Set in the node's properties menu: it has a value and never a wire.
+    property: bool = false
+    /// Must be picked in that menu.
+    menu: bool = false
+    /// "load" or "round-start" when the game reads the input before play.
+    reads: str = ""
+    /// -1 sits in the header.
+    row: i64 = -1
+    editor: str = "None"
+    color: u32 = 0x9aa3adff
+    list: bool = false
+    value: str = ""
+    wires: u64 = 0
+    /// Left empty it still has a value in game: 0, off or the first choice.
+    fallback: bool = false
+    /// What that is, when it's something else.
+    preset: str = ""
+    /// The value it came with, when the game has no such choice.
+    strange: str = ""
+    /// The picture of the value it was looked up for (values.blood).
+    art: str = ""
+    art_for: str = ""
+}
+
+@derive(bind.Pack)
+pub struct Node {
+    id: str
+    def: str
+    name: str
+    title: str
+    game: str = ""
+    kind: str = "unknown"
+    category: str = ""
+    glyph: str = ""
+    note: str = ""
+    tone: str = ""
+    variable: str = ""
+    event: str = ""
+    /// The name it goes by, typed or from an Identifier node; "" when only play can tell.
+    called: str = ""
+    /// Which variable or custom event it touches: equal keys are the same one.
+    symbol: str = ""
+    /// declare, get, set, increment, toggle, trigger or listen.
+    op: str = ""
+    is_async: bool = false
+    /// A variable node's type and that type's colour.
+    holds: str = ""
+    hue: u32 = 0
+    /// The node Forge lists in place of this one, or "" while it's current.
+    retired: str = ""
+    /// The file's own fields that this app doesn't show, kept for writing it back.
+    raw: str = ""
+    x: i64 = 0
+    y: i64 = 0
+    w: i64 = 200
+    h: i64 = 38
+    pins: Vec<Pin> = []
+}
+
+@derive(bind.Pack)
+pub struct Wire {
+    source: str
+    output: str
+    target: str
+    input: str
+    via: Vec<str> = []
+    // Worked out by `settle`.
+    from: u64 = 0
+    to: u64 = 0
+    out: u64 = 0
+    into: u64 = 0
+    ty: str = ""
+    color: u32 = 0
+    error: str = ""
+    /// Both ends exist, so it can be drawn.
+    whole: bool = false
+}
+
+@derive(bind.Pack)
+pub struct Tie {
+    id: str
+    x: i64
+    y: i64
+    /// The way its bundle runs: degrees clockwise from left to right, in 45s. -1 follows its wires.
+    angle: i64 = -1
+    /// The gap between its wires; 0 is the usual one.
+    spacing: f64 = 0.0
+    /// Runs level, whatever its wires do.
+    level: bool = false
+}
+
+@derive(bind.Pack, std.Json)
+pub struct Frame {
+    id: str
+    title: str = ""
+    x: i64
+    y: i64
+    width: i64
+    height: i64
+    color: str = ""
+}
+
+@derive(bind.Pack)
+pub struct Group {
+    id: str
+    name: str
+    nodes: Vec<str>
+    collapsed: bool = false
+    x: i64 = 0
+    y: i64 = 0
+    color: str = ""
+    note: str = ""
+}
+
+/// Ink on the canvas.
+@derive(bind.Pack, std.Json)
+pub struct Mark {
+    id: str
+    /// pen, highlight, arrow, box, ellipse or text.
+    kind: str
+    color: str = "blue"
+    size: i64 = 3
+    points: Vec<i64> = []
+    text: str = ""
+    /// Letters in the regular weight, not bold.
+    light: bool = false
+    /// "", dash or dot.
+    dash: str = ""
+    /// "" is a tint; none or solid.
+    fill: str = ""
+    author: str = ""
+}
+
+/// A comment, or a reply when `parent` names one.
+@derive(bind.Pack, std.Json)
+pub struct Comment {
+    id: str
+    parent: str = ""
+    node: str = ""
+    x: i64 = 0
+    y: i64 = 0
+    author: str = ""
+    color: str = "blue"
+    text: str = ""
+    time: u64 = 0
+    done: bool = false
+}
+
+@derive(bind.Pack)
+pub struct Issue {
+    /// The node, or "" for the whole brain.
+    node: str = ""
+    pin: str = ""
+    /// error, warning or info.
+    level: str = "error"
+    code: str
+    message: str
+    /// Found by comparing brains, not inside one.
+    wide: bool = false
+    /// The other nodes it's about, the one to look at first in front.
+    near: Vec<Near> = []
+    /// The other nodes are marked with it too.
+    shared: bool = false
+    /// How to put it right by hand, where that takes more than a sentence.
+    steps: Vec<str> = []
+    /// For logic that's there more than once: each copy's nodes, where it starts in front.
+    blocks: Vec<Vec<str>> = []
+}
+
+/// A finding shown on a node it isn't filed under: `issue` of the brain numbered `brain`.
+@derive(bind.Pack)
+pub struct Echo { node: str, brain: u64, issue: u64 }
+
+/// A node somewhere in the project. The brain is its id, or "" for the finding's own.
+@derive(bind.Pack)
+pub struct Near { brain: str = "", node: str }
+
+@derive(bind.Pack)
+pub struct Brain {
+    id: str
+    name: str
+    asset: str = ""
+    kind: str = ""
+    nodes: Vec<Node> = []
+    wires: Vec<Wire> = []
+    ties: Vec<Tie> = []
+    frames: Vec<Frame> = []
+    groups: Vec<Group> = []
+    marks: Vec<Mark> = []
+    comments: Vec<Comment> = []
+    issues: Vec<Issue> = []
+    echoes: Vec<Echo> = []
+}
+
+@derive(bind.Pack)
+pub struct Project {
+    name: str = ""
+    brains: Vec<Brain> = []
+    /// The variables and custom events the file lists, as it wrote them.
+    variables: str = "[]"
+    events: str = "[]"
+}
+
+pub fn Brain.find(b: Brain, id: str) -> Option<u64> {
+    for i in 0..b.nodes.len() {
+        if b.nodes[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Node.pin(n: Node, id: str, input: bool) -> Option<u64> {
+    for i in 0..n.pins.len() {
+        if n.pins[i].input == input && n.pins[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Node.value(n: Node, id: str) -> str {
+    for p in n.pins {
+        if p.input && p.id == id { return p.value.clone() }
+    }
+    ""
+}
+
+/// `source.output>target.input`: a wire is its two ends.
+pub fn Wire.key(w: Wire) -> str { "${w.source}.${w.output}>${w.target}.${w.input}" }
+
+/// A copy of a field: `get_view` looks at one where it lies.
+priv fn field(v: std.json.Value, k: str) -> std.json.Value { v.get(k) ?? .Null }
+
+priv fn show(v: std.json.Value) -> str {
+    if v.is_null() { return "" }
+    v.as_str() ?? v.encode()
+}
+
+priv fn read(v: std.json.Value, k: str) -> str { if v.get_view(k) is .Some(x) { show(x) } else { "" } }
+
+priv fn flag(v: std.json.Value, key: str) -> bool { if v.get_view(key) is .Some(x) { x.as_bool() ?? false } else { false } }
+
+priv fn whole_number(v: std.json.Value) -> i64 {
+    let number = v.as_f64() ?? (std.num.parse_f64(show(v)) ?? 0.0)
+    if number > -1000000.0 && number < 1000000.0 { std.f64.floor(number+0.5).to_i64() } else { 0 }
+}
+
+priv fn point(n: std.json.Value, key: str) -> i64 { if n.get_view(key) is .Some(x) { whole_number(x) } else { 0 } }
+
+/// Halo's address for a node in a citation: brain 1, node 3 is `B1:N3`.
+priv fn address_of(brain: u64, node: u64) -> str { "B${brain+1}:N${node+1}" }

@@ -1,0 +1,128 @@
+namespace kit
+
+//! Lists: rows that open, search hits lit up, counts, and the strip of tabs beside them.
+
+pub struct Row {
+    pub glyph: str = ""
+    /// One of the game's icons, by number, in the place of a glyph.
+    pub picture: str = ""
+    /// The icon's colour, as `#rrggbb`.
+    pub tone: str = ""
+    pub detail: str = ""
+    pub count: str = ""
+    pub on: bool = false
+    pub tip: str = ""
+    /// "" can't open; else open or shut, and `fold` is what its arrow runs.
+    pub caret: str = ""
+    pub fold: str = ""
+    /// More at the row's end, already HTML: badges and small buttons.
+    pub end: str = ""
+    /// What a double click, a right click and dragging it out of the list do.
+    pub twice: str = ""
+    pub menu: str = ""
+    pub carry: str = ""
+    /// Set apart from the row it's under.
+    pub inside: bool = false
+    pub find: Find = Find {}
+}
+
+/// Text looked for, and how exactly.
+pub struct Find {
+    pub text: str = ""
+    pub strict: bool = false
+    pub whole: bool = false
+}
+
+priv fn also(name: str, value: str) -> str { if value == "" { "" } else { " data-$name='${esc(value)}'" } }
+
+/// A row of a list: icon, name, a second line, and a figure at the end.
+pub fn row(key: str, name: str, r: Row) -> str {
+    let tone = if r.tone == "" { "" } else { " style='color:${esc(r.tone)}'" }
+    let mark = if r.picture != "" { "<i$tone>${picture(r.picture)}</i>" } else if r.glyph == "" { "" } else { "<i$tone>${icon(r.glyph)}</i>" }
+    let sub = if r.detail == "" { "" } else { "<small>${lit(r.detail,r.find)}</small>" }
+    let count = if r.count == "" { "" } else { "<b>${esc(r.count)}</b>" }
+    let more = "${also("twice",r.twice)}${also("menu",r.menu)}${also("carry",r.carry)}"
+    let h = "<button type='button' class='row' data-cmd='${esc(key)}' title='${esc(r.tip)}'$more${if r.on { " aria-current='true'" } else { "" }}>$mark<span>${lit(name,r.find)}$sub</span>$count</button>"
+    if r.caret == "" && r.end == "" && !r.inside { return h }
+    let arrow = if r.caret == "" { "" } else { "<button type='button' class='caret' data-cmd='${esc(r.fold)}' aria-expanded='${r.caret == "open"}' aria-label='${if r.caret == "open" { "Fold" } else { "Open" }}'>${icon("caret-right")}</button>" }
+    "<div class='line-row${if r.inside { " inside" } else { "" }}${if r.on { " on" } else { "" }}'>$arrow$h${r.end}</div>"
+}
+
+/// A row being renamed.
+pub fn row_field(key: str, value: str, glyph: str) -> str {
+    "<label class='row renaming'>${icon(glyph)}<input data-in='${esc(key)}' data-focus='1' value='${esc(value)}' autocomplete='off' spellcheck='false'></label>"
+}
+
+/// The head of a group of rows, which folds it.
+pub fn head(key: str, name: str, r: Row) -> str {
+    let mark = if r.glyph == "" { "" } else { "<i style='color:${esc(r.tone)}'>${icon(r.glyph)}</i>" }
+    "<button type='button' class='group' data-cmd='${esc(key)}' title='${esc(r.tip)}' aria-expanded='${r.caret == "open"}'>${icon("caret-right")}$mark<span>${esc(name)}</span><b>${esc(r.count)}</b></button>"
+}
+
+/// A count that means something: error, warning, or quiet.
+pub fn badge(level: str, count: u64, tip: str) -> str {
+    if count == 0 { "" } else { "<b class='badge ${esc(level)}' title='${esc(tip)}'>$count</b>" }
+}
+
+/// A small button in a row that shows a value, or an icon.
+pub fn chip(key: str, glyph: str, text: str, tip: str) -> str {
+    "<button type='button' class='chip${if text == "" { " bare" } else { "" }}' data-cmd='${esc(key)}' title='${esc(tip)}' aria-label='${esc(tip)}'>${icon(glyph)}${if text == "" { "" } else { "<span>${esc(text)}</span>" }}</button>"
+}
+
+/// A tab in the strip at a panel's side: its icon, with what's waiting there.
+pub fn tab(key: str, glyph: str, tip: str, on: bool, level: str, count: u64) -> str {
+    "<button type='button' role='tab' class='tab' data-cmd='${esc(key)}' title='${esc(tip)}' aria-label='${esc(tip)}' aria-selected='$on'>${icon(glyph)}${badge(level,count,tip)}</button>"
+}
+
+/// The edge a panel is made wider by. The page sends `key` with where it's dragged to.
+pub fn grip(key: str) -> str { "<div class='grip' data-grip='${esc(key)}'></div>" }
+
+priv fn letter(c: u8) -> bool { c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c == 95 || c > 127 }
+
+/// Where in a text it is, from `from` on.
+pub fn spot(text: str, f: Find, from: u64) -> Option<(u64, u64)> {
+    if f.text == "" { return .None }
+    let t = if f.strict { text.clone() } else { std.text.lower(text) }
+    // A few letters change length in lower case, and then places don't line up.
+    if t.len() != text.len() { t = text.clone() }
+    let word = if f.strict { f.text.clone() } else { std.text.lower(f.text) }
+    let at = from
+    while at < t.len() {
+        let i = t.find_from(word,at) ?? return .None
+        let end = i+word.len()
+        if !f.whole || !(i > 0 && letter(t.byte(i-1)) || end < t.len() && letter(t.byte(end))) { return .Some((i,end)) }
+        at = end
+    }
+    .None
+}
+
+/// Text with each place that's looked for lit.
+pub fn lit(text: str, f: Find) -> str {
+    if f.text == "" { return esc(text) }
+    let h = ""
+    let at: u64 = 0
+    while spot(text,f,at) is .Some((from,to)) {
+        h.push("${esc(text[at..from].clone())}<mark>${esc(text[from..to].clone())}</mark>")
+        at = to
+    }
+    "$h${esc(text[at..text.len()].clone())}"
+}
+
+test "a row carries its arrow, its commands and escaped text" {
+    assert row("x","<img>",Row { detail:"a&b" }).contains("&lt;img&gt;")
+    let h = row("go:1","Kills",Row { caret:"shut", fold:"fold:k", menu:"m", carry:"c", twice:"r", end:badge("error",2,"") })
+    for part in ["aria-expanded='false'","data-cmd='fold:k'","data-menu='m'","data-carry='c'","data-twice='r'","class='badge error'"] { assert h.contains(part) }
+    assert badge("error",0,"") == ""
+    assert tab("panel:a","warning","Problems",true,"error",3).contains("aria-selected='true'")
+}
+
+test "what's looked for is lit, by case and whole word when asked" {
+    assert lit("Get kills <kill>",Find { text:"KILL" }) == "Get <mark>kill</mark>s &lt;<mark>kill</mark>&gt;"
+    assert lit("Get kills",Find { text:"KILL", strict:true }) == "Get kills"
+    assert lit("kills kill",Find { text:"kill", whole:true }) == "kills <mark>kill</mark>"
+}
+
+test "a row shows a picture of the game's, and a sound has its button" {
+    assert row("x","Eagle",Row { picture:"477", tone:"#d43333" }).contains("<i style='color:#d43333'><span class='picture' style='--of:url(icons/477.png)'></span></i>")
+    assert listen("sounds/1.mp3",true).contains("data-play='sounds/1.mp3' data-loop='1'") && !listen("a",false).contains("data-loop")
+}

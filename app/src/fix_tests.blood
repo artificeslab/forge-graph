@@ -1,0 +1,88 @@
+namespace scope
+
+//! Fixes put right what they say, and take back in one step.
+
+/// Fix the first problem of a kind, as its button does.
+priv fn fixed(text: str, code: str) -> App needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    let c = open_catalog(build_catalog()?)
+    let a = App.fresh(1)
+    open_project(mut a,project_of([text.clone()])?)
+    let .Some(k) = a.project.brains[0].issues.find_index({ x => x.code == code }) else { fail std.Malformed { at:0 } }
+    assert fix_button(a.project,0,k) != ""
+    run(mut a,c,"fix:0:$k:$code","")
+    assert "$code ${a.undo.len()} ${[ "${x.code} ${x.node}" for x in a.project.brains[0].issues if x.code == code ]}" == "$code 1 []"
+    let after = save(a.project)
+    run(mut a,c,"undo","")
+    assert a.project.brains[0].issues.any({ x => x.code == code })
+    run(mut a,c,"redo","")
+    assert save(a.project).len() == after.len()
+    a
+}
+
+priv fn count_of(a: App, def: str) -> u64 { a.project.brains[0].nodes.count({ n => n.def == def }) }
+priv fn wired(a: App, from: str, to: str) -> bool {
+    let b = a.project.brains[0]
+    b.wires.any({ w => w.whole && w.error == "" && "${b.nodes[w.from].def}.${w.output}" == from && "${b.nodes[w.to].def}.${w.input}" == to })
+}
+
+test "copies with a wait become a loop that starts an event for each object" {
+    let a = provide { std.sys.Host } { fixed(copies(WAVE,5),"repeated-logic")? }
+    assert count_of(a,"on-round-start") == 1 && count_of(a,"spawn-ai-squad") == 1 && count_of(a,"object-reference") == 5
+    // Four objects to a list, so five take two and a node that joins them.
+    assert count_of(a,"object-list") == 2 && count_of(a,"combine-object-lists") == 1
+    assert wired(a,"on-round-start.exec_out","for-each-object.exec_in") && wired(a,"combine-object-lists.combined_list","for-each-object.objects")
+    assert wired(a,"for-each-object.execute_per_object","trigger-custom-event-global-async.exec_in") && wired(a,"for-each-object.current_object","trigger-custom-event-global-async.object")
+    assert wired(a,"on-custom-event-global-async.exec_out","wait-for-n-seconds.exec_in") && wired(a,"on-custom-event-global-async.object","spawn-ai-squad.spawner")
+    assert !a.project.brains[0].issues.any({ x => x.level == "error" })
+}
+
+test "copies with no wait go in the loop itself" {
+    let text = "e# on-round-start\no# object-reference forge_object=Door_#\nd# delete-object\nk# kill-all-squads\np# print-number-to-killfeed number=1\ne#.exec_out > k#.exec_in\nk#.exec_out > d#.exec_in\no#.object > d#.object\nd#.exec_out > p#.exec_in"
+    let a = provide { std.sys.Host } { fixed(copies(text,4),"repeated-logic")? }
+    assert count_of(a,"trigger-custom-event-global-async") == 0 && count_of(a,"delete-object") == 1
+    assert wired(a,"for-each-object.execute_per_object","kill-all-squads.exec_in") && wired(a,"for-each-object.current_object","delete-object.object")
+}
+
+test "copies on different events become one event that each of them triggers" {
+    let text = copies(WAVE,3).replace("e1 on-round-start","e1 on-player-killed")
+    let a = provide { std.sys.Host } { fixed(text,"repeated-logic")? }
+    assert count_of(a,"trigger-custom-event") == 3 && count_of(a,"on-custom-event") == 1 && count_of(a,"spawn-ai-squad") == 1
+    assert wired(a,"on-player-killed.exec_out","trigger-custom-event.exec_in") && wired(a,"object-reference.object","trigger-custom-event.object") && wired(a,"on-custom-event.object","spawn-ai-squad.spawner")
+}
+
+test "a variable needs one Declare" {
+    let use = "e on-round-start\ns set-boolean-variable identifier=on scope=Local value=true\ne.exec_out > s.exec_in\ng get-boolean-variable identifier=on scope=Local\nb branch\ns.exec_out > b.exec_in\ng.value > b.condition\n"
+    let text = "$use${copies("d# declare-boolean-variable identifier=on scope=Local initial_value=false",5)}"
+    let a = provide { std.sys.Host } { fixed(text,"variable-declared-again")? }
+    assert count_of(a,"declare-boolean-variable") == 1
+    let two = provide { std.sys.Host } { said([text.replace("d1 ","x ").replace("d2 ","y ")])? }
+    assert two.contains("info variable-declared-again d0")
+}
+
+test "the small fixes" {
+    let on = "e on-round-start\n"
+    provide { std.sys.Host } {
+        let set = fixed("${on}s set-boolean-variable identifier=on scope=Local\ne.exec_out > s.exec_in\nd declare-boolean-variable identifier=on scope=Local initial_value=true","sets-nothing")?
+        assert set.project.brains[0].nodes[1].value("value") == "false"
+        let scope_ = fixed("d declare-boolean-variable identifier=ok scope=Local initial_value=false\n${on}s set-boolean-variable identifier=ok scope=Global value=true\ne.exec_out > s.exec_in","variable-scope-mismatch")?
+        assert scope_.project.brains[0].nodes[0].value("scope") == "Global"
+        let made = fixed("${on}s set-number-variable identifier=kills scope=Local value=1\ne.exec_out > s.exec_in","variable-not-declared")?
+        assert count_of(made,"declare-number-variable") == 1
+        let trap = "${on}t apply-player-trait-set-until-death identifier=fast\np print-number-to-killfeed number=1\no get-all-players\nf for-each-player\ne.exec_out > f.exec_in\no.players > f.objects\nf.execute_per_player > t.exec_in\nf.current_player > t.player\nt.exec_out > p.exec_in"
+        let safe = fixed(trap,"known-trait-until-death-halts")?
+        assert wired(safe,"branch.if_false","apply-player-trait-set-until-death.exec_in") && wired(safe,"get-is-dead.is_dead","branch.condition")
+        let shared = fixed("a on-player-started-sprinting\nb on-player-started-sprinting\np print-number-to-killfeed number=1\nk delete-object\na.exec_out > p.exec_in\nb.exec_out > k.exec_in\nb.player > k.object","known-event-one-script")?
+        assert count_of(shared,"on-player-started-sprinting") == 1 && count_of(shared,"on-custom-event-global-async") == 2 && wired(shared,"on-custom-event-global-async.object","delete-object.object")
+    }
+}
+
+test "all of a kind are fixed as one step" {
+    let c = provide { std.sys.Host } { open_catalog(build_catalog()?) }
+    let a = App.fresh(1)
+    provide { std.sys.Host } { open_project(mut a,project_of([copies("a# add operand_a=1 operand_b=1",6)])?) }
+    assert side_issues(a).contains("Fix all 6")
+    run(mut a,c,"fix-all:result-unused","")
+    assert a.project.brains[0].nodes.is_empty() && a.undo.len() == 1
+    run(mut a,c,"undo","")
+    assert a.project.brains[0].nodes.len() == 6
+}

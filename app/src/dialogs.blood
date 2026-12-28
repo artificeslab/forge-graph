@@ -1,0 +1,188 @@
+namespace scope
+
+//! What opens over the canvas: sharing, Waypoint, the model, shortcuts, a comment's thread
+//! and the field being typed in.
+
+priv fn dialog_html(a: App) -> str {
+    match a.dialog {
+        "ask" => ask_html(a)
+        "share" => share_html(a)
+        "waypoint" => waypoint_html(a)
+        "keys" => keys_html()
+        "settings" => settings_html(a)
+        "name" => name_html(a)
+        _ => ""
+    }
+}
+
+priv fn waypoint_html(a: App) -> str {
+    let body = "<form data-cmd='waypoint' class='body' style='padding:0'>${kit.field("link","Waypoint link","","https://www.halowaypoint.com/halo-infinite/ugc/…")}"
+    if a.busy != "" { body.push("<p>${kit.esc(a.busy)}</p>") }
+    body.push("<div class='line'><span class='grow'></span>${kit.button("waypoint","cloud-arrow-down","Load",kit.Look { style:"primary", off:a.busy != "" })}</div></form>")
+    kit.dialog("Load from Waypoint",body)
+}
+
+priv fn share_html(a: App) -> str {
+    let body = kit.field("me","Your name",a.me.name,"Guest")
+    for q in a.people {
+        if q.name == a.me.name && q.color == a.me.color { continue }
+        let here = a.peers.any({ o => o.name == q.name && o.color == q.color })
+        body.push(kit.person(q.name,initial(q.name),hex_text(ink_color(q.color)),if here { "Here now" } else { ago(a.now,q.seen) }))
+    }
+    if a.room == "" {
+        body.push("<p>Anyone with the link can edit and comment. No accounts.</p><div class='line'><span class='grow'></span>${kit.button("share","link","Create link",kit.Look { style:"primary", off:a.busy != "" })}</div>")
+        return kit.dialog("Share",body)
+    }
+    body.push("<div class='line'>${kit.field("room-link","Link",room_link(a),"").replace("class='field'","class='field grow'")}</div>")
+    body.push("<div class='line'>${kit.button("leave","x","Leave",kit.Look { style:"quiet" })}<span class='grow'></span>${kit.button("copy-link","copy","Copy link",kit.Look { style:"primary" })}</div>")
+    kit.dialog("Share",body)
+}
+
+priv fn room_link(a: App) -> str { "${a.host}p/${a.room}" }
+
+/// Who this is, asked once and kept by the browser.
+priv fn name_html(a: App) -> str {
+    kit.dialog("Your name","${kit.field("me","",a.me.name,"Guest")}<div class='line'><span class='grow'></span>${kit.button("close","","Done",kit.Look { style:"primary" })}</div>")
+}
+
+priv fn ask_html(a: App) -> str {
+    let picked = a.chosen()
+    let body = kit.area("question","What goes wrong?",a.question,"Players respawn with no weapons after round 2",3)
+    if !picked.is_empty() { body.push("<div class='field'><span>${if picked.len() == 1 { kit.esc(a.project.brains[a.at].nodes[picked[0]].title) } else { "${picked.len()} nodes" }}, with</span>${kit.segments("reach",[("near","Neighbors"),("path","Whole path"),("brain","Whole brain")],a.reach)}</div>") }
+    let size = prompt(a).len()
+    body.push("<div class='line'><small>${size/1000+1} KB</small><span class='grow'></span>${kit.button("copy-case","copy","Copy for a model",kit.Look { style:if a.model { "action" } else { "primary" } })}${if a.model { kit.button("ask-model","sparkle","Ask",kit.Look { style:"primary", off:a.busy != "" }) } else { "" }}</div><hr>")
+    if a.room == "" {
+        body.push("<div class='line'><span class='grow'><strong>Connect a model</strong><small>It joins this graph live: reads it, comments and fixes.</small></span>${kit.button("connect-model","plugs-connected","Connect",kit.Look { style:"action", off:a.busy != "" })}</div>")
+    } else {
+        body.push("<div class='field'><span>Connect Claude Code</span><pre class='command'>${kit.esc(connect_line(a))}</pre></div><div class='line'><small>${if a.peers.any({ q => q.model }) { "A model is connected" } else { "Other MCP clients: use the address in that line" }}</small><span class='grow'></span>${kit.button("copy-connect","copy","Copy",kit.Look { style:"action" })}</div>")
+    }
+    body.push("<hr>${kit.area("reply","Reply",a.reply,"Paste an answer to jump to the nodes it names",3)}")
+    let rows = ""
+    for (g,i) in citations(a.project,a.reply) {
+        let n = a.project.brains[g].nodes[i]
+        rows.push(kit.row("go:$g:${n.id}",n.title,kit.Row { glyph:n.glyph.clone(), tone:hex_text(kind_color(a.colors,n)), count:address_of(g,i) }))
+    }
+    kit.dialog("Ask a model","$body<div>$rows</div>")
+}
+
+priv fn connect_line(a: App) -> str { "claude mcp add --transport http forge-graph \"${a.host}mcp/${a.room}\"" }
+
+priv fn settings_html(a: App) -> str {
+    let at = percent(a.far_at)
+    let colors = "<div class='field'><span>Node colors</span>${kit.segments("colors",[("plain","Default"),("halo","Halo Infinite")],a.colors)}</div>"
+    kit.dialog("Settings","$colors${kit.slider("far","Titles only below",10,100,5,at,"$at%")}")
+}
+
+priv fn percent(v: f64) -> i64 { (v*100.0+0.5).to_i64() }
+
+priv fn keys_html() -> str {
+    let h = "<div class='keys'>"
+    for (name,keys) in [
+        ("Add node","Tab, Space or double click"),("Connect","Drag from a pin"),("Clear a pin","Alt click"),("Add node on a wire","Drop the wire on nothing"),
+        ("Pan","Right or middle drag, or Space drag"),("Zoom","Scroll"),("Fit","1"),("Fit selection","2"),("Actual size","0"),
+        ("Select several","Drag, or Shift click"),("Copy, cut, paste","Ctrl C, X, V"),("Duplicate","Ctrl D"),("Delete","Del"),("Undo, redo","Ctrl Z, Ctrl Y"),
+        ("Trace path","E"),("Next problem","F8"),("Find","Ctrl F"),
+        ("Connect selected","K"),("Tidy","L"),("Group","Ctrl G"),("Frame","F"),("Node note","N"),("Comment","C"),
+        ("Cut wires","X"),("Tie wires","T"),("Pen, highlighter, arrow","P, M, A"),("Box, ellipse, text","B, O, Shift T"),("Eraser","R"),("Turn, spread, gather a tie","R, ], ["),
+        ("Move off the grid","Alt drag")
+    ] { h.push("<span>${kit.esc(name)}</span><kbd>${kit.esc(keys)}</kbd>") }
+    kit.dialog("Shortcuts","$h</div>")
+}
+
+/// The shared projects this browser has been in, but for the one that's open.
+priv fn recent_html(a: App) -> str {
+    let been = ""
+    for v in a.visited { if v.id != a.room { been.push(kit.row("join:${v.id}",if v.name == "" { "Untitled" } else { v.name.clone() },kit.Row { glyph:"arrow-counter-clockwise", count:ago(a.now,v.at) })) } }
+    been
+}
+
+/// The first screen, before a graph is open.
+priv fn welcome_html(a: App) -> str {
+    if !a.project.brains.is_empty() || a.dialog != "" { return "" }
+    let been = recent_html(a)
+    if been != "" { been = "<div class='list short'>$been</div>" }
+    "<div class='welcome'><strong>Forge graph</strong>${kit.button("dialog:waypoint","globe-hemisphere-west","From Waypoint",kit.Look { style:"primary", off:a.busy != "" })}${kit.button("open","folder-open","Open file",kit.Look { style:"action" })}${kit.button("example","play","Example",kit.Look { style:"action" })}<small>${if a.busy == "" { "or drop a project, map or mode here" } else { kit.esc(a.busy) }}</small>$been</div>"
+}
+
+priv fn px(v: f64) -> str { "${v.to_i64()}px" }
+
+/// The field over whatever is being typed in.
+priv fn edit_html(a: App, c: Catalog) -> str {
+    if a.edit.kind is "" | "brain" | "name" | "start" || a.project.brains.is_empty() { return "" }
+    let b = a.project.brains[a.at]
+    let s = look_at(b)
+    let cam = a.camera()
+    let id = if a.edit.key.len() > 2 { a.edit.key[2..a.edit.key.len()].clone() } else { "" }
+    let r = Rect { x:a.finder.x, y:a.finder.y, w:220.0, h:28.0 }
+    let mark = Mark { id:"", kind:"text" }
+    let size = 13.0
+    let many = false
+    match a.edit.kind {
+        "comment" => return compose_html(a,b,s)
+        "value" | "choice" => {
+            let .Some(i) = b.find(id) else { return "" }
+            let .Some(j) = b.nodes[i].pin(a.edit.pin,true) else { return "" }
+            r = value_rect(b.nodes[i],j) ?? Rect { x:b.nodes[i].x.to_f64()+LABEL, y:(b.nodes[i].y+row_y(b.nodes[i].pins[j].row)).to_f64()-9.0, w:120.0, h:18.0 }
+            if a.edit.kind == "choice" { return choice_html(a,c,b.nodes[i].pins[j],(r.x-cam.x)*cam.z,(r.bottom()-cam.y)*cam.z+4.0) }
+            size = std.num.max(11.5*cam.z,11.0)
+            r.w = std.num.max(r.w,std.num.min(text_width(a.edit.text,11.5,false)+24.0,260.0))
+        }
+        "note" => {
+            let .Some(i) = b.find(id) else { return "" }
+            r = Rect { x:b.nodes[i].x.to_f64(), y:b.nodes[i].y.to_f64()-70.0/cam.z, w:std.num.max(b.nodes[i].w.to_f64(),230.0/cam.z), h:64.0/cam.z }
+            many = true
+        }
+        "frame" => { for f in b.frames { if f.id == id { r = Rect { x:f.x.to_f64()+6.0, y:f.y.to_f64()+2.0, w:240.0/cam.z, h:std.num.max(26.0,26.0/cam.z) }; size = std.num.max(15.0*cam.z,12.0) } } }
+        "group" => { for g in 0..b.groups.len() { if b.groups[g].id == id { r = Rect { x:s.boxes[g].x+26.0, y:s.boxes[g].y+2.0, w:220.0/cam.z, h:26.0 } } } }
+        "mark" => {
+            mark = drawn(a,id,"text",[0,0])
+            r = Rect { x:a.finder.x, y:a.finder.y, w:360.0*std.num.max(1.0,mark.size.to_f64()/5.0), h:30.0 }
+            for m in b.marks { if m.id == id { r = mark_rect(m); r.w = std.num.max(r.w+40.0,200.0); mark = m.clone() } }
+            size = (mark.size*6).to_f64()*cam.z
+            r.h = std.num.max(r.h,size*1.4/cam.z*a.edit.text.split("\n").len().to_f64())
+            many = true
+        }
+        _ => {}
+    }
+    let place = "left:${px((r.x-cam.x)*cam.z)};top:${px((r.y-cam.y)*cam.z)};width:${px(r.w*cam.z)};height:${px(std.num.max(r.h*cam.z,20.0))};font-size:${px(size)}"
+    if many { return "<textarea class='typing ${a.edit.kind}' data-in='edit' data-key='${kit.esc(a.edit.key)}/${kit.esc(a.edit.pin)}' data-focus='1' style='$place${if a.edit.kind == "mark" { ";color:${hex_text(ink_color(mark.color))};font-weight:${if mark.light { "400" } else { "600" }}" } else { "" }}'>${kit.esc(a.edit.text)}</textarea>" }
+    "<input class='typing ${a.edit.kind}' data-in='edit' data-key='${kit.esc(a.edit.key)}/${kit.esc(a.edit.pin)}' data-focus='1' style='$place' value='${kit.esc(a.edit.text)}' autocomplete='off' spellcheck='false'>${names_html(a,(r.x-cam.x)*cam.z,(r.y+r.h-cam.y)*cam.z+6.0)}"
+}
+
+/// A new comment, where it was asked for.
+priv fn compose_html(a: App, b: Brain, s: Scene) -> str {
+    let c = Comment { id:"", node:if a.edit.key.len() > 2 { a.edit.key[2..a.edit.key.len()].clone() } else { "" }, x:a.finder.x.to_i64(), y:a.finder.y.to_i64() }
+    let (x,y) = comment_spot(b,s,c) ?? (a.finder.x,a.finder.y)
+    talk_box(a,x,y,"<textarea data-in='talk' data-focus='1' rows='3' placeholder='Comment'></textarea><div class='line'><span class='grow'></span>${kit.button("post","paper-plane-tilt","",kit.Look { tip:"Send", keys:"Enter", style:"primary" })}</div>")
+}
+
+priv fn talk_box(a: App, x: f64, y: f64, body: str) -> str {
+    let cam = a.camera()
+    let left = std.num.clamp((x-cam.x)*cam.z+20.0,8.0,std.num.max(a.w-300.0,8.0))
+    let top = std.num.clamp((y-cam.y)*cam.z-10.0,60.0,std.num.max(a.h-260.0,60.0))
+    "<div class='panel pop talk' style='left:${px(left)};top:${px(top)}'>$body</div>"
+}
+
+/// The picked comment and its replies.
+priv fn thread_html(a: App) -> str {
+    if a.project.brains.is_empty() || a.sel.len() != 1 || !a.sel[0].starts_with("c:") || a.drag.kind == "pan" { return "" }
+    let b = a.project.brains[a.at]
+    let id = a.sel[0][2..a.sel[0].len()].clone()
+    let .Some(i) = b.comments.find_index({ c => c.id == id }) else { return "" }
+    let .Some((x,y)) = comment_spot(b,look_at(b),b.comments[i]) else { return "" }
+    let h = "<header class='line'><span class='grow'></span>${if a.model && a.room != "" { kit.button("ask-thread","sparkle","",hint("Ask the model")) } else { "" }}${kit.button("resolve",if b.comments[i].done { "arrow-counter-clockwise" } else { "check" },"",hint(if b.comments[i].done { "Reopen" } else { "Resolve" }))}${kit.button("del","trash","",kit.Look { tip:"Delete", style:"danger" })}${kit.button("deselect","x","",hint("Close"))}</header><div class='list short'>"
+    for c in b.comments {
+        if c.id != id && c.parent != id { continue }
+        h.push("<div class='said'>${kit.face(c.author,initial(c.author),hex_text(ink_color(c.color)))}<div><small>${kit.esc(if c.author == "" { "Guest" } else { c.author })} · ${ago(a.now,c.time)}</small><p>${kit.esc(c.text)}</p></div></div>")
+    }
+    h.push("</div><textarea data-in='talk' rows='1' placeholder='Reply'></textarea>")
+    talk_box(a,x,y,h)
+}
+
+/// What the current tool does, said once at the pointer's end of the screen.
+priv fn hint_html(a: App) -> str {
+    let text = if a.toast != "" { a.toast.clone() } else {
+        match a.tool { "cut" => "Drag across wires to cut them", "tie" => "Drag across wires; the tie lies along your line", "comment" => "Click a node or the canvas", "text" => "Click to write", "frame" => "Drag a frame", _ => "" }
+    }
+    if text == "" { "" } else { "<div class='panel toast'>${kit.esc(text)}</div>" }
+}

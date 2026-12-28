@@ -1,0 +1,60 @@
+namespace scope
+
+//! Nav markers, stopwatches and trait sets: made under a name by one node, found by it in others.
+
+/// The name a node goes by, or "" when only play can tell.
+priv fn typed_name(n: Node) -> str { n.called.clone() }
+
+priv const USES_WATCH: [str; 6] = ["Start Stopwatch","Restart Stopwatch","Pause Stopwatch","Reset Stopwatch","Get Elapsed Time","When Stopwatch Reaches N Seconds"]
+priv const USES_TRAITS: [str; 7] = ["Apply Trait Set For Seconds","Apply Trait Set To Player","Apply Trait Set To Unit","Apply Trait Set To Unit For Seconds","Apply Trait Set To Unit Until Death","Apply Trait Set Until Death","Remove Trait Set From Player"]
+
+/// The names these nodes make, and whether one of them takes its name from a wire.
+priv fn made(p: Project, by: [str]) -> (Set<str>, bool) {
+    let names = Set.new<str>()
+    let blind = false
+    for b in p.brains { for n in b.nodes {
+        if !one_of(by,n.game) { continue }
+        let name = typed_name(n)
+        if name == "" { blind = true } else { let _ = names.insert(name) }
+    } }
+    (names,blind)
+}
+
+priv fn check_named(mut p: Project) {
+    let (watches,watch_blind) = made(p,["Create Stopwatch"])
+    let (started,start_blind) = made(p,["Start Stopwatch","Restart Stopwatch"])
+    let (traits,trait_blind) = made(p,["Declare Trait Set","Create Trait Set"])
+    let (globals,global_blind) = made(p,["Declare Global NavMarker"])
+    let (locals,_) = made(p,["Declare NavMarker"])
+    let shown = p.brains.any({ b => b.nodes.any({ n => n.game == "Set NavMarker Enabled" }) })
+    let enables = p.brains.any({ b => b.nodes.any({ n => n.game == "Set Menu Item Enabled" }) })
+    for g in 0..p.brains.len() {
+        let mine = Set.new<str>()
+        for n in p.brains[g].nodes { if n.game == "Declare NavMarker" { let _ = mine.insert(typed_name(n)) } }
+        for i in 0..p.brains[g].nodes.len() {
+            let game = p.brains[g].nodes[i].game.clone()
+            if !(game is "Declare NavMarker" | "Declare Global NavMarker" | "Menu Item" | "Get NavMarker" | "Get Global NavMarker" | "Create Stopwatch" | "Remove Trait Set From Unit") && !one_of(USES_WATCH,game) && !one_of(USES_TRAITS,game) { continue }
+            let n = p.brains[g].nodes[i].clone()
+            let name = typed_name(n)
+            let at = Place { brain:g, node:i }
+            if n.game is "Declare NavMarker" | "Declare Global NavMarker" && !shown {
+                found(mut p,at,"","warning","marker-never-shown","A new nav marker is off, and no node turns it on. Players do not see it. Fix: Add a \"Set Nav Marker Enabled\" node.")
+            }
+            if n.game == "Menu Item" && !enables && is_off(n,"Enabled") && p.brains[g].wires.any({ w => w.whole && w.from == i && p.brains[g].nodes[w.to].game == "Add Menu Item" }) {
+                found(mut p,at,"enabled","warning","menu-item-off","\"Enabled\" is off. Players see this item, but they cannot use it. Fix: Set \"Enabled\" to on.")
+            }
+            if name == "" { continue }
+            if n.game == "Get NavMarker" && !mine.contains(name) {
+                found(mut p,at,"","error","marker-not-declared","This brain does not declare the nav marker \"$name\". Forge cannot build the script. Fix: ${if globals.contains(name) { "Use \"Get Nav Marker (Global)\", because that marker is Global." } else { "Add a \"Nav Marker\" node with this name." }}")
+            } else if n.game == "Get Global NavMarker" && !globals.contains(name) && !global_blind {
+                found(mut p,at,"","warning","marker-not-declared","No node in this file declares the Global nav marker \"$name\". Fix: ${if locals.contains(name) { "Replace the \"Nav Marker\" node of that name with \"Nav Marker (Global)\"." } else { "Add a \"Nav Marker (Global)\" node with this name." }}")
+            } else if one_of(USES_WATCH,n.game) && !watches.contains(name) && !watch_blind {
+                found(mut p,at,"","warning","stopwatch-not-made","No node creates the stopwatch \"$name\". ${if n.game == "Get Elapsed Time" { "This node always gives -1" } else if n.game.starts_with("When") { "This event never runs" } else { "This node has no effect" }}. Fix: Add a \"Create Stopwatch\" node with this name.")
+            } else if n.game == "Create Stopwatch" && is_off(n,"Start Immediately") && !started.contains(name) && !start_blind {
+                found(mut p,at,"","warning","stopwatch-not-started","No node starts this stopwatch, and \"Start Immediately\" is off. Fix: Set \"Start Immediately\" to on.")
+            } else if (one_of(USES_TRAITS,n.game) || n.game == "Remove Trait Set From Unit") && !traits.contains(name) && !trait_blind {
+                found(mut p,at,"","warning","trait-set-not-made","No node declares the trait set \"$name\", so this node has no effect. Fix: Add a \"Declare Trait Set\" node with this name.")
+            }
+        }
+    }
+}

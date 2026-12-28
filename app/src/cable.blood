@@ -1,0 +1,391 @@
+namespace scope
+
+//! Wires, and the ties that gather them. A wire with no tie is one smooth curve. Through ties
+//! wires run as a cable: straight and round corners, side by side, in the order that crosses
+//! least. A tie lies the way it was drawn.
+
+@derive(Copy)
+priv struct Curve {
+    x: f64
+    y: f64
+    a: f64
+    b: f64
+    c: f64
+    d: f64
+    u: f64
+    v: f64
+    /// The stretch of the wire it's in: 0 from its source to its first tie, and so on.
+    leg: u64
+}
+
+/// A wire's place in a tie.
+@derive(Copy)
+priv struct Seat {
+    wire: u64
+    x: f64
+    y: f64
+}
+
+/// A tie as it lies: the middle of its bundle, the way the bundle runs and half its width.
+priv struct Cable {
+    x: f64 = 0.0
+    y: f64 = 0.0
+    dx: f64 = 1.0
+    dy: f64 = 0.0
+    half: f64 = 0.0
+    seats: Vec<Seat> = []
+}
+
+/// A place and the way through it.
+@derive(Copy)
+priv struct Stop {
+    x: f64
+    y: f64
+    dx: f64
+    dy: f64
+}
+
+priv const TIE_GAP: f64 = 5.0
+priv const BEND: f64 = 26.0
+/// Further across than any wire of a cable sits: puts a wire joining it outside them all.
+priv const JOINS: f64 = 1000000.0
+
+pub fn Tie.gap(t: Tie) -> f64 { if t.spacing > 0.0 { std.num.clamp(t.spacing,2.0,40.0) } else { TIE_GAP } }
+
+/// The nearest of eight ways, as degrees clockwise from left to right.
+priv fn eighth(x: f64, y: f64) -> i64 {
+    let best = -1.0e18
+    let found: i64 = 0
+    for k in 0..8 {
+        let (u,v) = way_of(k.to_i64()*45)
+        let much = x*u+y*v
+        if much > best { best = much; found = k.to_i64()*45 }
+    }
+    found
+}
+
+priv fn way_of(angle: i64) -> (f64, f64) {
+    let r: f64 = 0.7071067811865476
+    match ((angle+22)/45)%8 { 0 => (1.0f64,0.0f64), 1 => (r,r), 2 => (0.0f64,1.0f64), 3 => (-r,r), 4 => (-1.0f64,0.0f64), 5 => (-r,-r), 6 => (0.0f64,-1.0f64), _ => (r,-r) }
+}
+
+/// How far across a way a point is from a place.
+priv fn off(x: f64, y: f64, ox: f64, oy: f64, dx: f64, dy: f64) -> f64 { (y-oy)*dx-(x-ox)*dy }
+
+/// Which ties a wire passes, by number, leaving out any that are gone.
+priv fn stops_of(b: Brain, w: u64) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    for id in b.wires[w].via { if b.ties.find_index({ t => t.id == id }) is .Some(t) { out.push(t) } }
+    out
+}
+
+/// Every tie's bundle. Its wires sit in the order they arrive in, so none cross between ties.
+priv fn lay_cables(b: Brain, ends: Vec<Ends>) -> Vec<Cable> {
+    let out = [Cable {} for t in b.ties]
+    if b.ties.is_empty() { return out }
+    let stops = [if ends[w].drawn { stops_of(b,w) } else { Vec.new<u64>() } for w in 0..b.wires.len()]
+    // A wire's point before or after its stop at `k`.
+    let ways = Vec.new<(f64, f64)>()
+    let left = Vec.new<u64>()
+    for t in 0..b.ties.len() {
+        let (sx,sy) = (0.0f64,0.0f64)
+        let n: u64 = 0
+        for w in 0..stops.len() {
+            let .Some(k) = stops[w].find_index({ q => q == t }) else { continue }
+            let (px,py) = point_at(b,ends[w],stops[w],k)
+            let (qx,qy) = point_at(b,ends[w],stops[w],k+2)
+            sx += qx-px
+            sy += qy-py
+            n += 1
+        }
+        let len = std.f64.sqrt(sx*sx+sy*sy)
+        let way = if b.ties[t].angle >= 0 { way_of(b.ties[t].angle) } else if b.ties[t].level || len < 0.000001 { (1.0f64,0.0f64) } else { (sx/len,sy/len) }
+        if b.ties[t].angle < 0 && way.0 < -0.2 { way = (-way.0,-way.1) }
+        ways.push(way)
+        if n > 0 { left.push(t) }
+    }
+    let done = Vec.filled<bool>(b.ties.len(),false)
+    while !left.is_empty() {
+        // The first whose wires' ties before it are all laid; on a loop, the first left.
+        let ready: u64 = 0
+        for i in 0..left.len() {
+            let t = left[i]
+            let ok = true
+            for w in 0..stops.len() { if stops[w].find_index({ q => q == t }) is .Some(k) && k > 0 && !done[stops[w][k-1]] { ok = false } }
+            if ok { ready = i; break }
+        }
+        let t = left[ready]
+        let _ = left.try_remove(ready)
+        out[t] = lay_cable(b,ends,stops,ways,out,done,t)
+        done[t] = true
+    }
+    out
+}
+
+/// Point `k` of a wire: 0 is its source, then its ties, then its target.
+priv fn point_at(b: Brain, e: Ends, stops: Vec<u64>, k: u64) -> (f64, f64) {
+    if k == 0 { return (e.x,e.y) }
+    if k > stops.len() { return (e.u,e.v) }
+    (b.ties[stops[k-1]].x.to_f64(),b.ties[stops[k-1]].y.to_f64())
+}
+
+priv fn lay_cable(b: Brain, ends: Vec<Ends>, stops: Vec<Vec<u64>>, ways: Vec<(f64, f64)>, laid: Vec<Cable>, done: Vec<bool>, t: u64) -> Cable {
+    let (dx,dy) = ways[t]
+    let (ox,oy) = (b.ties[t].x.to_f64(),b.ties[t].y.to_f64())
+    let gap = b.ties[t].gap()
+    // Each wire: where it arrives across the way, and its place kept from the tie before.
+    let rows = Vec.new<(u64, f64, Option<f64>)>()
+    for w in 0..stops.len() {
+        let .Some(k) = stops[w].find_index({ q => q == t }) else { continue }
+        let (x,y) = point_at(b,ends[w],stops[w],k)
+        let (wx,wy) = (1.0f64,0.0f64)
+        let kept: Option<f64> = .None
+        if k > 0 && done[stops[w][k-1]] {
+            let last = stops[w][k-1]
+            wx = ways[last].0
+            wy = ways[last].1
+            for s in laid[last].seats { if s.wire == w { x = s.x; y = s.y } }
+            if wx*dx+wy*dy > 0.99 && std.f64.abs(b.ties[last].gap()-gap) < 0.000001 { kept = .Some(off(x,y,ox,oy,dx,dy)) }
+        }
+        let side = off(x,y,ox,oy,dx,dy)
+        let key = off(x,y,ox,oy,wx,wy)
+        // One that turns into the cable here comes in outside those already running along it.
+        if wx*dx+wy*dy <= 0.9 && std.f64.abs(side) >= 1.0 { key += if side > 0.0 { JOINS } else { -JOINS } }
+        rows.push((w,key,kept))
+    }
+    rows.sort_by({ p, q => if std.f64.abs(p.1-q.1) >= 0.25 { ordered(p.1,q.1) } else { leaves(b,ends,stops,ways,p.0,q.0,t) } })
+    let n = rows.len()
+    let places = [(i.to_f64()-(n.to_f64()-1.0)/2.0)*gap for i in 0..n]
+    if keep_places(rows,gap) is .Some(p) { places = p }
+    let c = Cable { dx, dy, half:(places[n-1]-places[0])/2.0 }
+    let mid = (places[0]+places[n-1])/2.0
+    c.x = ox-dy*mid
+    c.y = oy+dx*mid
+    for i in 0..n { c.seats.push(Seat { wire:rows[i].0, x:ox-dy*places[i], y:oy+dx*places[i] }) }
+    c
+}
+
+/// Wires coming straight on from the tie before keep their places; ones joining sit outside.
+priv fn keep_places(rows: Vec<(u64, f64, Option<f64>)>, gap: f64) -> Option<Vec<f64>> {
+    let first = rows.find_index({ r => r.2.is_some() })?
+    let last = first
+    for i in first..rows.len() { if rows[i].2.is_some() { last = i } }
+    let out = Vec.new<f64>()
+    for i in 0..rows.len() {
+        out.push(if i < first { (rows[first].2 ?? 0.0)-(first-i).to_f64()*gap } else if i > last { (rows[last].2 ?? 0.0)+(i-last).to_f64()*gap } else { rows[i].2? })
+        if i > first && i <= last && out[i]-out[i-1] < gap*0.5 { return .None }
+    }
+    if out[0] <= gap && out[out.len()-1] >= -gap { .Some(out) } else { .None }
+}
+
+priv fn ordered(x: f64, y: f64) -> std.Ordering { if x < y { std.Ordering.Less } else if x > y { std.Ordering.Greater } else { std.Ordering.Equal } }
+
+/// Which of two wires arriving as one lies lower: the side each leaves to, and of two leaving
+/// to one side, the first to turn off is the outer. Asked at the tie where they part.
+priv fn leaves(b: Brain, ends: Vec<Ends>, stops: Vec<Vec<u64>>, ways: Vec<(f64, f64)>, p: u64, q: u64, t: u64) -> std.Ordering {
+    let i = stops[p].find_index({ k => k == t }) ?? 0
+    let j = stops[q].find_index({ k => k == t }) ?? 0
+    while i+1 < stops[p].len() && j+1 < stops[q].len() && stops[p][i+1] == stops[q][j+1] { i += 1; j += 1 }
+    let at = stops[p][i]
+    let (dx,dy) = ways[at]
+    let (ox,oy) = (b.ties[at].x.to_f64(),b.ties[at].y.to_f64())
+    let (px,py) = point_at(b,ends[p],stops[p],i+2)
+    let (qx,qy) = point_at(b,ends[q],stops[q],j+2)
+    let (sp,sq) = (off(px,py,ox,oy,dx,dy),off(qx,qy,ox,oy,dx,dy))
+    let cp: i64 = if sp > 0.25 { 1 } else if sp < -0.25 { -1 } else { 0 }
+    let cq: i64 = if sq > 0.25 { 1 } else if sq < -0.25 { -1 } else { 0 }
+    if cp != cq { return std.Ord.cmp(cp,cq) }
+    if cp == 0 { return std.Ordering.Equal }
+    let (ap,aq) = ((px-ox)*dx+(py-oy)*dy,(qx-ox)*dx+(qy-oy)*dy)
+    if std.f64.abs(ap-aq) >= 0.25 { return if cp > 0 { ordered(aq,ap) } else { ordered(ap,aq) } }
+    ordered(sp,sq)
+}
+
+// The path between two places.
+
+priv fn bend(x: f64, y: f64, u: f64, v: f64) -> Curve { swing(Stop { x, y, dx:1.0, dy:0.0 },Stop { x:u, y:v, dx:1.0, dy:0.0 },true) }
+
+/// One curve leaving and arriving the ways given.
+priv fn swing(p: Stop, q: Stop, pins: bool) -> Curve {
+    let (dx,dy) = (q.x-p.x,std.f64.abs(q.y-p.y))
+    let far = std.f64.sqrt(dx*dx+dy*dy)
+    let reach = if !pins { std.num.max(20.0,far*0.4) }
+        else if dx >= 0.0 { std.num.max(std.num.max(dx*0.5,std.num.min(dy,80.0)*0.3),4.0) }
+        else { std.num.max(std.num.max(40.0,-dx*0.5),far*0.25) }
+    Curve { x:p.x, y:p.y, a:p.x+p.dx*reach, b:p.y+p.dy*reach, c:q.x-q.dx*reach, d:q.y-q.dy*reach, u:q.x, v:q.y, leg:0 }
+}
+
+priv fn straight(x: f64, y: f64, u: f64, v: f64) -> Curve {
+    Curve { x, y, a:x+(u-x)/3.0, b:y+(v-y)/3.0, c:x+(u-x)*2.0/3.0, d:y+(v-y)*2.0/3.0, u, v, leg:0 }
+}
+
+/// Where a cable's path turns, ends included. None where no such path leads there.
+priv fn corners(p: Stop, q: Stop) -> Option<Vec<(f64, f64)>> {
+    let (vx,vy) = (q.x-p.x,q.y-p.y)
+    let turn = p.dx*q.dy-p.dy*q.dx
+    let same = p.dx*q.dx+p.dy*q.dy
+    if std.f64.abs(turn) < 0.000001 {
+        if same < 0.0 { return .None }
+        let on = vx*p.dx+vy*p.dy
+        let side = vy*p.dx-vx*p.dy
+        let wide = std.f64.abs(side)
+        if wide < 0.75 { return if on > 0.0 { .Some([(p.x,p.y),(q.x,q.y)]) } else { .None } }
+        if wide < 48.0 && on >= 1.5*wide { return .Some([(p.x,p.y),(q.x,q.y)]) }
+        let lead = (on-wide)/2.0
+        if lead < 0.0 { return .None }
+        let (x,y) = (p.x+p.dx*lead,p.y+p.dy*lead)
+        return .Some([(p.x,p.y),(x,y),(x+p.dx*wide-p.dy*side,y+p.dy*wide+p.dx*side),(q.x,q.y)])
+    }
+    let t = (vx*q.dy-vy*q.dx)/turn
+    let s = -(vx*p.dy-vy*p.dx)/turn
+    // A turn of more than 135 degrees would double back on itself.
+    if t > 0.5 && s > 0.5 && same > -0.72 { .Some([(p.x,p.y),(p.x+p.dx*t,p.y+p.dy*t),(q.x,q.y)]) } else { .None }
+}
+
+priv fn span_of(p: (f64, f64), q: (f64, f64)) -> f64 { std.f64.sqrt((q.0-p.0)*(q.0-p.0)+(q.1-p.1)*(q.1-p.1)) }
+
+/// Straight runs and round corners. `across` is the wire's place in its cable: the inner
+/// wires turn tighter, so all of them stay side by side.
+priv fn cable_path(p: Stop, q: Stop, across: f64) -> Option<Vec<Curve>> {
+    let at = corners(p,q)?
+    let out = Vec.new<Curve>()
+    if at.len() == 2 {
+        let on = (q.x-p.x)*p.dx+(q.y-p.y)*p.dy
+        let c = straight(p.x,p.y,q.x,q.y)
+        if std.f64.abs((q.y-p.y)*p.dx-(q.x-p.x)*p.dy) >= 0.75 { c.a = p.x+p.dx*on*0.45; c.b = p.y+p.dy*on*0.45; c.c = q.x-q.dx*on*0.45; c.d = q.y-q.dy*on*0.45 }
+        out.push(c)
+        return .Some(out)
+    }
+    let from = at[0]
+    for i in 1..at.len()-1 {
+        let (a,x,b) = (at[i-1],at[i],at[i+1])
+        let (la,lb) = (std.num.max(span_of(a,x),0.000001),std.num.max(span_of(x,b),0.000001))
+        let (ix,iy) = ((x.0-a.0)/la,(x.1-a.1)/la)
+        let (ux,uy) = ((b.0-x.0)/lb,(b.1-x.1)/lb)
+        let turn = ix*uy-iy*ux
+        let level = ix*ux+iy*uy
+        if level > 0.9999995 { continue }
+        // Tangents of half and a quarter of the angle turned through.
+        let half = std.f64.sqrt((1.0-level)/(1.0+level))
+        let quarter = (std.f64.sqrt(1.0+half*half)-1.0)/half
+        let radius = std.num.max(BEND-(if turn > 0.0 { across } else { -across }),3.0)
+        let reach = std.num.min(radius*half,std.num.min(if i > 1 { la*0.5 } else { la },if i+2 < at.len() { lb*0.5 } else { lb }))
+        let start = (x.0-ix*reach,x.1-iy*reach)
+        let end = (x.0+ux*reach,x.1+uy*reach)
+        if span_of(from,start) > 0.25 { out.push(straight(from.0,from.1,start.0,start.1)) }
+        let grip = 4.0/3.0*quarter*reach/half
+        out.push(Curve { x:start.0, y:start.1, a:start.0+ix*grip, b:start.1+iy*grip, c:end.0-ux*grip, d:end.1-uy*grip, u:end.0, v:end.1, leg:0 })
+        from = end
+    }
+    if span_of(from,(q.x,q.y)) > 0.25 || out.is_empty() { out.push(straight(from.0,from.1,q.x,q.y)) }
+    .Some(out)
+}
+
+/// Off a cable to a pin on another level: along the lane until just before it, then up or down.
+priv fn into_pin(p: Stop, q: Stop) -> Option<Vec<Curve>> {
+    let dy = q.y-p.y
+    if std.f64.abs(dy) < BEND*3.0 { return .None }
+    let down = if dy > 0.0 { 1.0 } else { -1.0 }
+    let turn = Stop { x:q.x-30.0-(if dy < 0.0 { 8.0 } else { 0.0 }), y:(p.y+q.y)/2.0, dx:0.0, dy:down }
+    let out = cable_path(Stop { x:p.x, y:p.y, dx:1.0, dy:0.0 },turn,0.0)?
+    out.append_move(cable_path(turn,Stop { x:q.x, y:q.y, dx:1.0, dy:0.0 },0.0)?)
+    .Some(out)
+}
+
+/// A wire as it's drawn.
+priv fn curves(b: Brain, s: Scene, i: u64) -> Vec<Curve> {
+    let e = s.ends[i]
+    let first = Stop { x:e.x, y:e.y, dx:1.0, dy:0.0 }
+    let last = Stop { x:e.u, y:e.v, dx:1.0, dy:0.0 }
+    if b.wires[i].via.is_empty() { return [swing(first,last,true)] }
+    let at: Vec<Stop> = [first]
+    let across: Vec<f64> = [0.0f64]
+    for t in stops_of(b,i) {
+        let c = s.cables[t]
+        for q in c.seats {
+            if q.wire != i { continue }
+            at.push(Stop { x:q.x, y:q.y, dx:c.dx, dy:c.dy })
+            across.push(off(q.x,q.y,b.ties[t].x.to_f64(),b.ties[t].y.to_f64(),c.dx,c.dy))
+        }
+    }
+    at.push(last)
+    let out = Vec.new<Curve>()
+    let end = at.len()-1
+    for k in 1..at.len() {
+        let (p,q) = (at[k-1],at[k])
+        let inside = k > 1 && k < end
+        let path: Vec<Curve> = [swing(p,q,at.len() == 2 || p.dy == 0.0 && q.dy == 0.0 && q.x > p.x)]
+        if k > 1 && k == end && p.dx > 0.99 && into_pin(p,q) is .Some(c) { path = c }
+        else if at.len() > 2 && cable_path(p,q,if inside { across[k-1] } else { 0.0 }) is .Some(c) { path = c }
+        else if inside && std.f64.abs(q.y-p.y) < 1.0 { path = [straight(p.x,p.y,q.x,q.y)] }
+        for c in path { let d = c; d.leg = k-1; out.push(d) }
+    }
+    out
+}
+
+priv fn along(c: Curve, t: f64) -> (f64, f64) {
+    let s = 1.0-t
+    let (p,q,r,w) = (s*s*s,3.0*s*s*t,3.0*s*t*t,t*t*t)
+    (c.x*p+c.a*q+c.c*r+c.u*w, c.y*p+c.b*q+c.d*r+c.v*w)
+}
+
+/// How far a point is from a wire.
+priv fn distance(path: Vec<Curve>, x: f64, y: f64) -> f64 {
+    let best = 1.0e12
+    for c in path {
+        let (px,py) = (c.x,c.y)
+        for k in 1..25 {
+            let (qx,qy) = along(c,k.to_f64()/24.0)
+            best = std.num.min(best,to_segment(x,y,px,py,qx,qy))
+            px = qx
+            py = qy
+        }
+    }
+    best
+}
+
+priv fn to_segment(x: f64, y: f64, a: f64, b: f64, c: f64, d: f64) -> f64 {
+    let dx = c-a
+    let dy = d-b
+    let l = dx*dx+dy*dy
+    let t = if l == 0.0 { 0.0 } else { std.num.clamp(((x-a)*dx+(y-b)*dy)/l,0.0,1.0) }
+    let ex = x-a-dx*t
+    let ey = y-b-dy*t
+    std.f64.sqrt(ex*ex+ey*ey)
+}
+
+/// Where a wire crosses a straight cut, if it does.
+priv fn crossing(path: Vec<Curve>, a: f64, b: f64, c: f64, d: f64) -> Option<(f64, f64)> {
+    for k in path {
+        let (px,py) = (k.x,k.y)
+        for i in 1..25 {
+            let (qx,qy) = along(k,i.to_f64()/24.0)
+            let den = (qx-px)*(d-b)-(qy-py)*(c-a)
+            if den != 0.0 {
+                let t = ((a-px)*(d-b)-(b-py)*(c-a))/den
+                let u = ((a-px)*(qy-py)-(b-py)*(qx-px))/den
+                if t >= 0.0 && t <= 1.0 && u >= 0.0 && u <= 1.0 { return .Some((px+(qx-px)*t,py+(qy-py)*t)) }
+            }
+            px = qx
+            py = qy
+        }
+    }
+    .None
+}
+
+/// The stretch of a wire a point is nearest, and the way the wire goes there.
+priv fn nearest(path: Vec<Curve>, x: f64, y: f64) -> (u64, f64, f64) {
+    let best = 1.0e12
+    let found = (0u64,1.0f64,0.0f64)
+    for c in path {
+        let (px,py) = (c.x,c.y)
+        for k in 1..25 {
+            let (qx,qy) = along(c,k.to_f64()/24.0)
+            let d = to_segment(x,y,px,py,qx,qy)
+            if d < best { best = d; found = (c.leg,qx-px,qy-py) }
+            px = qx
+            py = qy
+        }
+    }
+    found
+}

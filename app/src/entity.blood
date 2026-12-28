@@ -1,0 +1,340 @@
+namespace scope
+
+//! Each thing in a brain as JSON, in the shape a project keeps it. The same
+//! text is what undo stores, what a shared review sends and what a saved file holds.
+
+priv const NODE_FIELDS: [str; 9] = ["id","defId","x","y","values","comment","commentColor","variableId","customEventId"]
+
+priv fn text_value(s: str) -> std.json.Value { .Str { value:s.clone() } }
+
+/// A value as the project stores it: numbers and toggles aren't text there.
+priv fn typed(editor: str, value: str) -> std.json.Value {
+    if editor == "Boolean" { return .Bool { value: value == "true" || value == "1" } }
+    if editor == "Number" {
+        if (try std.json.Value.parse(value)).ok() is .Some(v) && v.is_number() { return v }
+    }
+    if value.starts_with("{") || value.starts_with("[") {
+        if (try std.json.Value.parse(value)).ok() is .Some(v) { return v }
+    }
+    text_value(value)
+}
+
+/// Written out as text, not built as a tree first: saving a big project is thousands of these.
+pub fn node_json(n: Node) -> str {
+    let out = "{\"id\":${std.json.encode(n.id)},\"defId\":${std.json.encode(n.def)},\"x\":${n.x},\"y\":${n.y},\"values\":{"
+    let some = false
+    for p in n.pins {
+        if !p.input || p.value == "" || (n.variable != "" || n.event != "") && (p.ty == "identifier" || p.ty == "scope") { continue }
+        if some { out.push(",") }
+        some = true
+        out.push(std.json.encode(p.id))
+        out.push(":")
+        out.push(typed(p.editor,p.value).encode())
+    }
+    out.push("}")
+    if n.note != "" {
+        out.push(",\"comment\":${std.json.encode(n.note)}")
+        if n.tone != "" { out.push(",\"commentColor\":${std.json.encode(n.tone)}") }
+    }
+    if n.variable != "" { out.push(",\"variableId\":${std.json.encode(n.variable)}") }
+    if n.event != "" { out.push(",\"customEventId\":${std.json.encode(n.event)}") }
+    if n.pins.is_empty() {
+        // A type nobody knows: its values are as the file had them.
+        if (try std.json.Value.parse(n.raw)).ok() is .Some(raw) && raw is .Object { keys, values:kept } {
+            for i in 0..keys.len() {
+                if keys[i] == "values" { out = out.replace("\"values\":{}","\"values\":${kept[i].encode()}") } else { out.push(",${std.json.encode(keys[i])}:${kept[i].encode()}") }
+            }
+        }
+    } else if n.raw.len() > 2 {
+        // The file's other fields, which `node_from` wrote and which has none of these.
+        out.push(",")
+        out.push(n.raw[1..n.raw.len()-1])
+    }
+    out.push("}")
+    out
+}
+
+/// Names of variables and custom events a project's nodes point at by id.
+priv struct Bindings {
+    variables: Map<str,std.json.Value>
+    events: Map<str,std.json.Value>
+    /// The string table of a game file.
+    strings: Vec<str>
+    /// What each placed object is called, and the table of what scripts call them.
+    objects: Vec<str> = []
+    table: Map<i64,i64> = Map.new<i64,i64>()
+}
+
+priv fn bindings_of(variables: std.json.Value, events: std.json.Value) -> Bindings {
+    let b = Bindings { variables:Map.new<str,std.json.Value>(), events:Map.new<str,std.json.Value>(), strings:[] }
+    if variables.is_array() {
+        for i in 0..variables.len() { b.variables.insert(read(variables.at(i) ?? .Null,"id"),variables.at(i) ?? .Null) }
+    }
+    if events.is_array() {
+        for i in 0..events.len() { b.events.insert(read(events.at(i) ?? .Null,"id"),events.at(i) ?? .Null) }
+    }
+    b
+}
+
+priv fn node_from(v: std.json.Value, c: Catalog, names: Bindings) -> Node {
+    let n = blank(c,read(v,"id"),read(v,"defId"))
+    n.x = point(v,"x")
+    n.y = point(v,"y")
+    n.note = read(v,"comment")
+    n.tone = read(v,"commentColor")
+    n.variable = read(v,"variableId")
+    n.event = read(v,"customEventId")
+    if v.get_view("values") is .Some(values) {
+        for i in 0..n.pins.len() {
+            if n.pins[i].input { n.pins[i].value = read(values,n.pins[i].id) }
+        }
+    }
+    let bound = if n.variable != "" { names.variables.get(n.variable) ?? .Null } else { names.events.get(n.event) ?? .Null }
+    if !bound.is_null() { bind_node(mut n,bound) }
+    for i in 0..n.pins.len() { if n.pins[i].input && is_strange(c,n.pins[i]) { n.pins[i].strange = n.pins[i].value.clone() } }
+    let extra = std.json.object()
+    let some = false
+    if v is .Object { keys, values:kept } {
+        for i in 0..keys.len() {
+            if shown_field(keys[i]) && !(keys[i] == "values" && n.pins.is_empty()) { continue }
+            extra.push(keys[i],kept[i])
+            some = true
+        }
+    }
+    if some { n.raw = extra.finish().encode() }
+    n
+}
+
+priv fn bind_node(mut n: Node, bound: std.json.Value) {
+    for i in 0..n.pins.len() {
+        if !n.pins[i].input { continue }
+        if n.pins[i].ty == "identifier" { n.pins[i].value = read(bound,"name") }
+        if n.pins[i].ty == "scope" { n.pins[i].value = read(bound,"scope") }
+        if n.pins[i].id == "initial_value" && n.pins[i].value == "" { n.pins[i].value = read(bound,"initialValue") }
+    }
+}
+
+priv fn end_json(node: str, pin: str) -> str { "{\"node\":${std.json.encode(node)},\"pin\":${std.json.encode(pin)}}" }
+
+priv fn text_list(items: Vec<str>) -> std.json.Value {
+    (try std.json.Value.parse(std.json.encode(items))).ok() ?? .Null
+}
+
+pub fn wire_json(w: Wire) -> str {
+    let via = if w.via.is_empty() { "" } else { ",\"via\":${std.json.encode(w.via)}" }
+    "{\"id\":${std.json.encode(w.key())},\"from\":${end_json(w.source,w.output)},\"to\":${end_json(w.target,w.input)}$via}"
+}
+
+priv fn wire_from(v: std.json.Value) -> Wire {
+    let w = Wire { source:"", output:"", target:"", input:"" }
+    if v.get_view("from") is .Some(from) { w.source = read(from,"node"); w.output = read(from,"pin") }
+    if v.get_view("to") is .Some(to) { w.target = read(to,"node"); w.input = read(to,"pin") }
+    if v.get_view("via") is .Some(via) { w.via = texts(via) }
+    w
+}
+
+pub fn group_json(g: Group) -> std.json.Value {
+    let o = std.json.object()
+    o.push("id",text_value(g.id))
+    o.push("name",text_value(g.name))
+    o.push("nodeIds",text_list(g.nodes))
+    o.push("collapsed",.Bool { value:g.collapsed })
+    o.push("x",std.json.Value.from_i64(g.x))
+    o.push("y",std.json.Value.from_i64(g.y))
+    if g.color != "" { o.push("color",text_value(g.color)) }
+    if g.note != "" { o.push("comment",text_value(g.note)) }
+    o.finish()
+}
+
+priv fn group_from(v: std.json.Value) -> Group {
+    Group {
+        id: read(v,"id"), name: read(v,"name"), nodes: texts(field(v,"nodeIds")), collapsed: flag(v,"collapsed")
+        x: point(v,"x"), y: point(v,"y"), color: read(v,"color"), note: read(v,"comment")
+    }
+}
+
+priv fn frame_from(v: std.json.Value) -> Frame {
+    Frame {
+        id: read(v,"id"), title: read(v,"title"), x: point(v,"x"), y: point(v,"y")
+        width: std.num.max(point(v,"width"),64), height: std.num.max(point(v,"height"),64), color: read(v,"color")
+    }
+}
+
+priv fn tie_from(v: std.json.Value) -> Tie {
+    let t = Tie { id:read(v,"id"), x:point(v,"x"), y:point(v,"y"), level:flag(v,"level") }
+    if (v.get("angle") ?? .Null).as_f64() is .Some(a) { t.angle = (((a/45.0+800.5).to_i64())%8)*45 }
+    t.spacing = std.num.max((v.get("spacing") ?? .Null).as_f64() ?? 0.0,0.0)
+    t
+}
+
+priv fn tie_json(t: Tie) -> std.json.Value {
+    let o = std.json.object()
+    o.push("id",text_value(t.id))
+    o.push("x",std.json.Value.from_i64(t.x))
+    o.push("y",std.json.Value.from_i64(t.y))
+    if t.angle >= 0 { o.push("angle",std.json.Value.from_i64(t.angle)) }
+    if t.spacing > 0.0 { o.push("spacing",(try std.json.Value.parse("${t.spacing}")).ok() ?? .Null) }
+    if t.level { o.push("level",.Bool { value:true }) }
+    o.finish()
+}
+
+priv fn mark_from(v: std.json.Value) -> Option<Mark> {
+    let .Some(m) = (try std.json.decode<Mark>(v.encode())).ok() else { return .None }
+    if m.id == "" || m.points.len() < 2 || m.points.len() % 2 != 0 || m.points.len() > 8192 || m.text.len() > 4000 { return .None }
+    for p in m.points { if p < -2000000 || p > 2000000 { return .None } }
+    .Some(m)
+}
+
+priv fn comment_from(v: std.json.Value) -> Option<Comment> {
+    let .Some(m) = (try std.json.decode<Comment>(v.encode())).ok() else { return .None }
+    if m.id == "" || m.text.len() > 8000 || m.author.len() > 80 { return .None }
+    .Some(m)
+}
+
+/// One thing changed: its key in the brain and its JSON, or "" when it's gone.
+@derive(bind.Pack, std.Json)
+pub struct Change {
+    brain: str
+    key: str
+    value: str
+}
+
+/// Everything in a brain by key: `n:` nodes, `w:` wires, `t:` ties, `f:` frames, `g:` groups,
+/// `m:` marks, `c:` comments and `b:name`. The project's own lists are `v:` and `e:`, in no brain. Problems and sizes aren't here, they're worked out.
+pub fn contents_of(b: Brain) -> Map<str,str> {
+    let all = Map.new<str,str>()
+    all.insert("b:name",text_value(b.name).encode())
+    for n in b.nodes { all.insert("n:${n.id}",node_json(n)) }
+    for w in b.wires { all.insert("w:${w.key()}",wire_json(w)) }
+    for t in b.ties { all.insert("t:${t.id}",tie_json(t).encode()) }
+    for f in b.frames { all.insert("f:${f.id}",std.json.encode(f)) }
+    for g in b.groups { all.insert("g:${g.id}",group_json(g).encode()) }
+    for m in b.marks { all.insert("m:${m.id}",std.json.encode(m)) }
+    for c in b.comments { all.insert("c:${c.id}",std.json.encode(c)) }
+    all
+}
+
+/// What turns `from` into `to`.
+pub fn difference(from: Map<str,str>, to: Map<str,str>, brain: str) -> Vec<Change> {
+    let out = Vec.new<Change>()
+    for key in from.keys_view() {
+        if !to.contains(key) { out.push(Change { brain:brain.clone(), key:key.clone(), value:"" }) }
+    }
+    for key in to.keys_view() {
+        let value = to.lookup(key) ?? ""
+        if (from.lookup(key) ?? "") != value { out.push(Change { brain:brain.clone(), key:key.clone(), value }) }
+    }
+    out
+}
+
+/// Whether a change leaves the script as it was: it moves something, or is about what's drawn.
+/// Then nothing has to be worked out again.
+priv fn is_only_drawn(key: str, was: str, now: str) -> bool {
+    if key.len() < 2 || key[0..2] is "w:" | "b:" | "v:" | "e:" { return false }
+    key[0..2] != "n:" || was != "" && now != "" && script_of(was) == script_of(now)
+}
+
+/// A node's JSON from `node_json` without where it is. Quotes inside a value are escaped, so
+/// these can only be the fields themselves.
+priv fn script_of(json: str) -> str {
+    let x = (try json.find(",\"x\":")).ok()
+    let values = (try json.find(",\"values\":")).ok()
+    if x is .Some(a) && values is .Some(b) && a < b { "${json[0..a]}${json[b..json.len()]}" } else { json.clone() }
+}
+
+/// Make one change to a brain. The caller settles it when they're all in.
+pub fn put(mut b: Brain, key: str, value: str, c: Catalog, names: Bindings) {
+    if key.len() < 3 { return }
+    let id = key[2..key.len()].clone()
+    let v = if value == "" { std.json.Value.Null } else { (try std.json.Value.parse(value)).ok() ?? .Null }
+    let gone = v.is_null()
+    match key[0..2].clone() {
+        "n:" => {
+            let at = b.find(id)
+            if gone { if at is .Some(i) { let _ = b.nodes.try_remove(i) }; return }
+            let n = node_from(v,c,names)
+            n.id = move id
+            if at is .Some(i) { b.nodes[i] = move n } else { b.nodes.push(move n) }
+        }
+        "w:" => {
+            let at = b.wires.find_index({ w => w.key() == id })
+            if gone { if at is .Some(i) { let _ = b.wires.try_remove(i) }; return }
+            if at is .Some(i) { b.wires[i] = wire_from(v) } else { b.wires.push(wire_from(v)) }
+        }
+        "t:" => {
+            let at = b.ties.find_index({ t => t.id == id })
+            if gone { if at is .Some(i) { let _ = b.ties.try_remove(i) }; return }
+            if at is .Some(i) { b.ties[i] = tie_from(v) } else { b.ties.push(tie_from(v)) }
+        }
+        "f:" => {
+            let at = b.frames.find_index({ f => f.id == id })
+            if gone { if at is .Some(i) { let _ = b.frames.try_remove(i) }; return }
+            if at is .Some(i) { b.frames[i] = frame_from(v) } else { b.frames.push(frame_from(v)) }
+        }
+        "g:" => {
+            let at = b.groups.find_index({ g => g.id == id })
+            if gone { if at is .Some(i) { let _ = b.groups.try_remove(i) }; return }
+            if at is .Some(i) { b.groups[i] = group_from(v) } else { b.groups.push(group_from(v)) }
+        }
+        "m:" => {
+            let at = b.marks.find_index({ m => m.id == id })
+            if gone { if at is .Some(i) { let _ = b.marks.try_remove(i) }; return }
+            let .Some(m) = mark_from(v) else { return }
+            if at is .Some(i) { b.marks[i] = move m } else { b.marks.push(move m) }
+        }
+        "b:" => { if (v.as_str() ?? "") != "" { b.name = v.as_str() ?? "" } }
+        "c:" => {
+            let at = b.comments.find_index({ m => m.id == id })
+            if gone { if at is .Some(i) { let _ = b.comments.try_remove(i) }; return }
+            let .Some(m) = comment_from(v) else { return }
+            if at is .Some(i) { b.comments[i] = move m } else { b.comments.push(move m) }
+        }
+        _ => {}
+    }
+}
+
+/// Make changes, in whichever brains they name, and settle those brains.
+pub fn make_changes(mut p: Project, changes: Vec<Change>, c: Catalog) {
+    if changes.is_empty() { return }
+    let listed = Set.new<str>()
+    for change in changes {
+        if change.brain != "" || change.key.len() < 3 { continue }
+        let id = change.key[2..change.key.len()].clone()
+        if change.key.starts_with("v:") { p.variables = relisted(p.variables,id,change.value) }
+        else if change.key.starts_with("e:") { p.events = relisted(p.events,id,change.value) }
+        let _ = listed.insert(move id)
+    }
+    let names = bindings_of(std.json.Value.parse(p.variables) ?? .Null,std.json.Value.parse(p.events) ?? .Null)
+    let any = !listed.is_empty()
+    for i in 0..p.brains.len() {
+        let id = p.brains[i].id.clone()
+        let touched = false
+        for change in changes {
+            if change.brain != id { continue }
+            if change.key.starts_with("n:") && p.brains[i].find(change.key[2..change.key.len()].clone()) is .Some(n) {
+                if is_only_drawn(change.key,node_json(p.brains[i].nodes[n]),change.value) {
+                    let place = std.json.Value.parse(change.value) ?? .Null
+                    p.brains[i].nodes[n].x = point(place,"x")
+                    p.brains[i].nodes[n].y = point(place,"y")
+                    continue
+                }
+                touched = true
+            } else if !is_only_drawn(change.key,"","") { touched = true }
+            put(mut p.brains[i],change.key,change.value,c,names)
+        }
+        // A node of a listed variable is named by the list.
+        if !listed.is_empty() {
+            for n in mut p.brains[i].nodes {
+                let entry = if n.variable != "" && listed.contains(n.variable) { names.variables.get(n.variable) ?? .Null } else if n.event != "" && listed.contains(n.event) { names.events.get(n.event) ?? .Null } else { continue }
+                if !entry.is_null() { bind_node(mut n,entry); touched = true }
+            }
+        }
+        if touched { settle(mut p.brains[i]); any = true }
+    }
+    if any { check_project(mut p) }
+}
+
+priv fn shown_field(name: str) -> bool {
+    for f in NODE_FIELDS { if f == name { return true } }
+    false
+}

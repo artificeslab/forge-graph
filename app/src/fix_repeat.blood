@@ -1,0 +1,158 @@
+namespace scope
+
+//! Repeated logic made into one: a loop over the objects, or a custom event that each place
+//! triggers. lint_repeat.blood says which, and why it does the same as before.
+
+/// What's round one copy: the wire that starts it, and the wire that goes on from it.
+priv struct Around { brain: u64, start: Wire, on: Option<Wire> }
+
+priv fn merge_copies(mut a: App, c: Catalog, g: u64, node: str) -> bool {
+    let p = a.project.clone()
+    let s = survey(p)
+    let steps = all_steps(p,s)
+    let all = repeats(p,s,steps)
+    let .Some(k) = all.find_index({ m => steps[m.copies.starts[0]].at.brain == g && p.brains[g].nodes[steps[m.copies.starts[0]].at.node].id == node }) else { return false }
+    let m = all[k]
+    let around = Vec.new<Around>()
+    for start in m.copies.starts {
+        let brain = steps[start].at.brain
+        let b = p.brains[brain]
+        let .Some(w) = s.links[brain].into[steps[start].at.node].find({ x => b.wires[x].ty == "exec" }) else { return false }
+        let last = start
+        for _ in 1..m.copies.count { last = steps[last].next ?? last }
+        let on: Option<Wire> = .None
+        for (pin,to) in ways_out(b,s.links[brain],steps[last].at.node) {
+            if !goes_on(b,steps[last].at.node,pin) { continue }
+            on = b.wires.find({ x => x.whole && x.from == steps[last].at.node && x.out == pin && x.to == to })
+        }
+        around.push(Around { brain, start:b.wires[w].clone(), on })
+    }
+    if loop_saves(p,s,steps,m) > 0 { make_loop(mut a,c,p,g,m,around) } else { make_event(mut a,c,p,g,m,around) }
+}
+
+/// Give what a copy took from outside to the first copy from somewhere else.
+priv fn give(mut b: Brain, p: Project, g: u64, to: Given, source: str, output: str) -> bool {
+    let fine = true
+    for (i,j) in to.also {
+        let n = p.brains[g].nodes[i]
+        if b.find(n.id) is .Some(k) { b.nodes[k].pins[j].value = "" }
+        if !join_ids(mut b,source,output,n.id,n.pins[j].id) { fine = false }
+    }
+    fine
+}
+
+priv fn ids_of(p: Project, g: u64, nodes: Vec<u64>) -> Vec<str> { ["n:${p.brains[g].nodes[i].id}" for i in nodes] }
+
+priv fn make_loop(mut a: App, c: Catalog, p: Project, g: u64, m: Merge, around: Vec<Around>) -> bool {
+    let start = around[0].start.clone()
+    let what = m.given[0].clone()
+    let set: Vec<str> = [start.source.clone()]
+    // The objects, four to a list, and the lists joined.
+    let list = ""
+    let output = "object_list"
+    let count = m.blocks.len()
+    for from in 0..(count+3)/4 {
+        let l = add_here(mut a,c,g,"object-list",0,0)
+        let id = a.project.brains[g].nodes[l].id.clone()
+        set.push(id.clone())
+        for k in 0..4 {
+            if from*4+k >= count { break }
+            let (i,j) = what.spots[from*4+k]
+            let .Some(w) = wire_into(p.brains[g],p.brains[g].nodes[i].id,p.brains[g].nodes[i].pins[j].id) else { return false }
+            set.push(w.source.clone())
+            if !join_ids(mut a.project.brains[g],w.source,w.output,id,if k == 0 { "object" } else { "object_${k+1}" }) { return false }
+        }
+        if list == "" { list = id; continue }
+        let j = add_here(mut a,c,g,"combine-object-lists",0,0)
+        let both = a.project.brains[g].nodes[j].id.clone()
+        set.push(both.clone())
+        if !join_ids(mut a.project.brains[g],list,output,both,"object_list") || !join_ids(mut a.project.brains[g],id,"object_list",both,"object_list_2") { return false }
+        list = both
+        output = "combined_list"
+    }
+    let l = add_here(mut a,c,g,"for-each-object",0,0)
+    let loop_ = a.project.brains[g].nodes[l].id.clone()
+    set.push(loop_.clone())
+    if !join_ids(mut a.project.brains[g],start.source,start.output,loop_,"exec_in") || !join_ids(mut a.project.brains[g],list,output,loop_,"objects") { return false }
+    if takes_time(p.brains[g],m.blocks[0]) {
+        let name = free_name(p,"Each ${what.name}")
+        let t = add_here(mut a,c,g,"trigger-custom-event-global-async",0,0)
+        let e = add_here(mut a,c,g,"on-custom-event-global-async",0,0)
+        name_it(mut a.project.brains[g].nodes[t],name,"")
+        name_it(mut a.project.brains[g].nodes[e],name,"")
+        let (trigger,event) = (a.project.brains[g].nodes[t].id.clone(),a.project.brains[g].nodes[e].id.clone())
+        set.push(trigger.clone())
+        set.push(event.clone())
+        if !join_ids(mut a.project.brains[g],loop_,"execute_per_object",trigger,"exec_in") || !join_ids(mut a.project.brains[g],loop_,"current_object",trigger,"object") { return false }
+        if !join_ids(mut a.project.brains[g],event,"exec_out",start.target,start.input) || !give(mut a.project.brains[g],p,g,what,event,"object") { return false }
+    } else {
+        if !join_ids(mut a.project.brains[g],loop_,"execute_per_object",start.target,start.input) || !give(mut a.project.brains[g],p,g,what,loop_,"current_object") { return false }
+    }
+    for k in 1..count {
+        let gone = ids_of(p,g,m.blocks[k])
+        gone.push("n:${around[k].start.source}")
+        remove_keys(mut a.project.brains[g],gone)
+    }
+    for i in m.blocks[0] { set.push(p.brains[g].nodes[i].id.clone()) }
+    lay_out(mut a.project.brains[g],set)
+    true
+}
+
+priv fn make_event(mut a: App, c: Catalog, p: Project, g: u64, m: Merge, around: Vec<Around>) -> bool {
+    let kind = if around.any({ x => x.brain != g }) { "-global" } else { "" }
+    let name = free_name(p,"Shared ${p.brains[g].nodes[m.blocks[0][0]].name}")
+    let e = add_here(mut a,c,g,"on-custom-event$kind",0,0)
+    name_it(mut a.project.brains[g].nodes[e],name,"")
+    let event = a.project.brains[g].nodes[e].id.clone()
+    let triggers = Vec.new<str>()
+    for x in around {
+        let .Some(first) = p.brains[x.brain].find(x.start.target) else { return false }
+        let t = add_here(mut a,c,x.brain,"trigger-custom-event$kind",p.brains[x.brain].nodes[first].x,p.brains[x.brain].nodes[first].y)
+        name_it(mut a.project.brains[x.brain].nodes[t],name,"")
+        triggers.push(a.project.brains[x.brain].nodes[t].id.clone())
+    }
+    for k in 0..around.len() {
+        let h = around[k].brain
+        // A copy that follows another starts from that one's trigger.
+        let follows = around.find_index({ x => x.brain == h && x.on is .Some(w) && w.target == around[k].start.target })
+        let fine = if follows is .Some(f) { join_ids(mut a.project.brains[h],triggers[f],"exec_out",triggers[k],"exec_in") } else { join_ids(mut a.project.brains[h],around[k].start.source,around[k].start.output,triggers[k],"exec_in") }
+        if !fine { return false }
+        if around[k].on is .Some(w) && !around.any({ x => x.brain == h && x.start.target == w.target }) { if !join_ids(mut a.project.brains[h],triggers[k],"exec_out",w.target,w.input) { return false } }
+        for what in m.given {
+            let (i,j) = what.spots[k]
+            let n = p.brains[h].nodes[i]
+            if wire_into(p.brains[h],n.id,n.pins[j].id) is .Some(w) { if !join_ids(mut a.project.brains[h],w.source,w.output,triggers[k],what.ty) { return false } }
+            else if a.project.brains[h].find(triggers[k]) is .Some(t) { let _ = put_value(mut a.project.brains[h].nodes[t],what.ty,n.pins[j].value) }
+        }
+    }
+    for k in 1..around.len() { remove_keys(mut a.project.brains[around[k].brain],ids_of(p,around[k].brain,m.blocks[k])) }
+    let first = around[0].start.clone()
+    if !join_ids(mut a.project.brains[g],event,"exec_out",first.target,first.input) { return false }
+    for what in m.given { if !give(mut a.project.brains[g],p,g,what,event,what.ty) { return false } }
+    let set: Vec<str> = [event.clone()]
+    for i in m.blocks[0] { set.push(p.brains[g].nodes[i].id.clone()) }
+    lay_out(mut a.project.brains[g],set)
+    true
+}
+
+/// Tidy the nodes that belong to the new shape, and put them under everything else if they would
+/// lie over it.
+priv fn lay_out(mut b: Brain, ids: Vec<str>) {
+    settle(mut b)
+    let set = [i for i in 0..b.nodes.len() if ids.contains(b.nodes[i].id)]
+    // New nodes start beside the first of the old ones.
+    let (x,y) = (b.nodes[set[0]].x,b.nodes[set[0]].y)
+    for i in set { if b.nodes[i].x == 0 && b.nodes[i].y == 0 { b.nodes[i].x = x; b.nodes[i].y = y } }
+    tidy(mut b,set)
+    let meets = false
+    let low = std.i64.MIN
+    for i in 0..b.nodes.len() {
+        if set.contains(i) { continue }
+        low = std.num.max(low,b.nodes[i].y+b.nodes[i].h)
+        for j in set { if over(b.nodes[i],b.nodes[j]) { meets = true } }
+    }
+    if !meets { return }
+    let top = std.i64.MAX
+    for j in set { top = std.num.min(top,b.nodes[j].y) }
+    for j in set { b.nodes[j].y = snap(b.nodes[j].y-top+low+128) }
+}

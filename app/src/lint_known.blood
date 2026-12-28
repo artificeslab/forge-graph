@@ -1,0 +1,159 @@
+namespace scope
+
+//! Halo's known issues that take a second node, or the whole file, to see. Each is told only
+//! where the graph really meets it. The ones about one node alone are in lint_quirks.blood.
+
+/// The node and output wired into an input of `at`, by the names Halo's files give them.
+priv fn wired_from(b: Brain, l: Links, at: u64, alias: str) -> Option<(u64, str)> {
+    let .Some(p) = pin_of(b.nodes[at],alias,true) else { return .None }
+    let .Some(w) = feed(b,l,at,p) else { return .None }
+    let wire = b.wires[w]
+    .Some((wire.from,b.nodes[wire.from].pins[wire.out].alias.clone()))
+}
+
+/// What one brain shows by itself.
+priv fn check_known(b: Brain, l: Links, i: u64, mut out: Vec<Issue>) {
+    let n = b.nodes[i]
+    // ForgeGetGenericMenuItemListFromMenu gives the items as they were added. Going through all of them is fine.
+    if n.game == "Get Item at Index" && wired_from(b,l,i,"Generic List") is .Some(list) && b.nodes[list.0].game == "Get Menu Variable" && list.1 == "Generic List" {
+        let looped = sources_of(b,l,i).any({ x => is_loop(b.nodes[x]) })
+        if !looped {
+            report(mut out,b,i,"","warning","known-menu-list-index","This list has the menu items in the order in which you added them, not by slot. Fix: Use \"Get Menu Item At Index\", which uses the slot.")
+            beside(mut out,b,[list.0])
+        }
+    }
+    if n.game == "Deactivate Shrinking Zone" {
+        report(mut out,b,i,"","info","known-zone-boundary","The boundary of the zone can stay visible after this node. This is a known Halo issue.")
+    }
+}
+
+/// Where the value of an input comes from, straight or by way of one variable: each node that
+/// makes it, or nothing when that can't be told.
+priv fn makers(p: Project, s: Survey, at: Place, alias: str) -> Vec<Place> {
+    let none = Vec.new<Place>()
+    let b = p.brains[at.brain]
+    let .Some(from) = wired_from(b,s.links[at.brain],at.node,alias) else { return none }
+    let n = b.nodes[from.0]
+    if n.op != "get" { return [Place { brain:at.brain, node:from.0 }] }
+    let .Some(k) = s.held_at.lookup(n.symbol) else { return none }
+    let x = s.held[k]
+    if x.sets.is_empty() || x.filled && symbol_part(x.symbol,2) != "menu-item" || set_blind(p,s,x) { return none }
+    let found = Vec.new<Place>()
+    for u in x.sets {
+        let .Some(w) = wired_from(p.brains[u.brain],s.links[u.brain],u.node,"Value") else { return none }
+        found.push(Place { brain:u.brain, node:w.0 })
+    }
+    found
+}
+
+priv fn all_are(p: Project, at: Vec<Place>, game: str) -> bool { !at.is_empty() && at.all({ x => p.brains[x.brain].nodes[x.node].game == game }) }
+
+priv fn check_known_all(mut p: Project, s: Survey) {
+    let closes = p.brains.any({ b => b.nodes.any({ n => n.game == "Show Menu To Player" && !is_on(n,"Visible") }) })
+    for g in 0..p.brains.len() {
+        for i in 0..p.brains[g].nodes.len() {
+            let at = Place { brain:g, node:i }
+            let game = p.brains[g].nodes[i].game.clone()
+            match game {
+                "Remove Menu Item" => { check_item_name(mut p,s,at,"Menu Item") }
+                "Compare Menu Items" => { check_item_name(mut p,s,at,"Menu Item A"); check_item_name(mut p,s,at,"Menu Item B") }
+                "Spawn Object" => { check_clone(mut p,s,at,"Object To Spawn") }
+                "Spawn Mode Object" => { check_clone(mut p,s,at,"Source Object"); check_copies(mut p,s,at) }
+                "Set NavMarker Enabled" => { check_marker_rounds(mut p,s,at) }
+                "On Player Trigger Menu" => {
+                    if !closes { found(mut p,at,"","info","known-menu-stays-open","No node in this file closes a menu. The menu can open again during play. Fix: After this event, use \"Show Menu To Player\" with \"Visible\" set to off.") }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// A switch that is certainly on: not wired, and ticked.
+priv fn is_on(n: Node, alias: str) -> bool {
+    let .Some(p) = pin_of(n,alias,true) else { return false }
+    n.pins[p].wires == 0 && is_ticked(n.pins[p])
+}
+
+/// Items are told apart by the name of the variable that declares them. ForgeSetVariableWithIdentifier
+/// takes that name off again, so a Set gives an item with none.
+priv fn check_item_name(mut p: Project, s: Survey, at: Place, alias: str) {
+    let from = makers(p,s,at,alias)
+    // Wired straight from Menu Item, it's a new item each time: known-menu-item-copies says so.
+    if !all_are(p,from,"Menu Item") || wired_from(p.brains[at.brain],s.links[at.brain],at.node,alias) is .Some(w) && p.brains[at.brain].nodes[w.0].op != "get" { return }
+    let n = p.brains[at.brain].nodes[at.node].clone()
+    let pin = if pin_of(n,alias,true) is .Some(k) { n.pins[k].id.clone() } else { "" }
+    found(mut p,at,pin,"warning","known-menu-item-identity","The game finds a menu item by its Declare node. A Set node removes that link, so ${if n.game == "Remove Menu Item" { "this node removes nothing" } else { "this result is incorrect" }}. Fix: Put the item on the Declare node as the Initial Value, and delete the Set node.")
+    lead(mut p,at,from)
+}
+
+/// A clone is not an object of the map file, and these nodes look for it there.
+priv fn check_clone(mut p: Project, s: Survey, at: Place, alias: str) {
+    let from = makers(p,s,at,alias)
+    if !all_are(p,from,"Clone Object") { return }
+    let n = p.brains[at.brain].nodes[at.node].clone()
+    let pin = if pin_of(n,alias,true) is .Some(k) { n.pins[k].id.clone() } else { "" }
+    found(mut p,at,pin,"warning","known-clone-no-entry","This node cannot use an object from Clone Object, so it spawns nothing. Fix: Connect the original object, or use Clone Object again.")
+    lead(mut p,at,from)
+}
+
+/// Get Object Variable looks an object up again by its place in the file, which all copies share.
+priv fn check_copies(mut p: Project, s: Survey, at: Place) {
+    let reads = Vec.new<Place>()
+    let list = false
+    let b = p.brains[at.brain]
+    for w in s.links[at.brain].out[at.node] {
+        let wire = b.wires[w]
+        if wire.ty == "exec" { continue }
+        let kept = Vec.new<str>()
+        let to = b.nodes[wire.to]
+        if to.op == "set" { kept.push(to.symbol.clone()) }
+        if to.game is "Add Object To List" | "Copy List and Add Object To It" {
+            for x in s.links[at.brain].out[wire.to] { let t = b.nodes[b.wires[x].to]; if t.op == "set" { kept.push(t.symbol.clone()) } }
+            if to.game == "Add Object To List" && wired_from(b,s.links[at.brain],wire.to,"Object List") is .Some(l) && b.nodes[l.0].op == "get" { kept.push(b.nodes[l.0].symbol.clone()) }
+        }
+        for name in kept {
+            let .Some(k) = s.held_at.lookup(name) else { continue }
+            if symbol_part(name,2) == "object-list" { list = true }
+            for r in s.held[k].gets {
+                if p.brains[r.brain].nodes[r.node].game is "Get Object Variable" | "Get Object List Variable" { reads.push(r) }
+            }
+        }
+    }
+    if reads.is_empty() { return }
+    found(mut p,at,"","warning","known-mode-spawn-refresh","If you spawn two or more copies, ${if list { "Get Object List Variable" } else { "Get Object Variable" }} gives the same copy for all of them. Fix: ${if list { "Send the copy through Clone Object, and save the clone." } else { "Read the variable with \"Get Object Variable Without Refresh\"." }}")
+    lead(mut p,at,reads)
+}
+
+/// The name of the nav marker that a node works on, or "" when that can't be told.
+priv fn marker_name(p: Project, s: Survey, at: Place) -> str {
+    let b = p.brains[at.brain]
+    let .Some(w) = wired_from(b,s.links[at.brain],at.node,"NavMarker") else { return "" }
+    let n = b.nodes[w.0]
+    match n.game {
+        "Declare NavMarker" | "Get NavMarker" => if typed_name(n) == "" { "" } else { "${at.brain}/${typed_name(n)}" }
+        "Declare Global NavMarker" | "Get Global NavMarker" => if typed_name(n) == "" { "" } else { "global/${typed_name(n)}" }
+        _ => ""
+    }
+}
+
+/// ForgeDisableAllCreatedNavmarkers runs once, as the first round ends: making a marker is what
+/// signs it up, and the list is emptied after it ran.
+priv fn check_marker_rounds(mut p: Project, s: Survey, at: Place) {
+    if !on_at_start(p,s,at) || is_off(p.brains[at.brain].nodes[at.node],"Enabled") { return }
+    let name = marker_name(p,s,at)
+    if name == "" { return }
+    for g in 0..p.brains.len() {
+        for i in 0..p.brains[g].nodes.len() {
+            if p.brains[g].nodes[i].game != "Set NavMarker Enabled" { continue }
+            let other = Place { brain:g, node:i }
+            let its = marker_name(p,s,other)
+            if (its == name || its == "") && !on_at_start(p,s,other) { return }
+        }
+    }
+    found(mut p,at,"","warning","known-navmarker-round-one","The game turns off all nav markers when round 1 ends. In a mode with rounds, no node turns this one on again. Fix: Use On Round Start, not On Game Start.")
+}
+
+priv fn on_at_start(p: Project, s: Survey, at: Place) -> bool {
+    event_of(p.brains[at.brain],s.links[at.brain],at.node) is .Some(e) && p.brains[at.brain].nodes[e].game == "On Game Start"
+}

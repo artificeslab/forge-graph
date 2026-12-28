@@ -1,0 +1,269 @@
+namespace scope
+
+//! The canvas, back to front.
+
+priv const GROUND: u32 = 0x0b0e14ff
+priv const DOTS: u32 = 0x1b222dff
+// The colours of the page.
+priv const BODY: u32 = 0x161b23ff
+priv const EDGE: u32 = 0x2a3542ff
+priv const STRONG: u32 = 0x34404dff
+priv const FIELD: u32 = 0x171c23ff
+priv const LINE: u32 = 0x232a33ff
+priv const TEXT: u32 = 0xe8edf2ff
+priv const DIM: u32 = 0xa3adb8ff
+priv const FAINT: u32 = 0x8b96a3ff
+priv const ACCENT: u32 = 0x25c2a0ff
+priv const PICK: u32 = 0x7fd6c6ff
+priv const BAD: u32 = 0xef5b5bff
+priv const WARN: u32 = 0xf2b53cff
+/// Round a wire, so one passing over another cuts it.
+priv const RIM: u32 = 0x0d1117ff
+
+/// How much of a node's colour its title bar takes, at its left and at its right.
+priv const HEAD: (f64, f64) = (0.55,0.18)
+/// The largest a far title is on its node, and the size on the screen where it's gone.
+priv const TALLEST: f64 = 44.0
+priv const UNREAD: f64 = 2.5
+
+/// The colour of what a node does.
+pub fn node_color(n: Node) -> u32 {
+    if n.op == "trigger" { return 0xb9479dff }
+    match n.kind {
+        "event" => 0xb4475aff
+        "action" => if n.holds == "" && (n.category == "Logic" || n.def.starts_with("for-each-")) { 0x6a7a90ff } else { 0x2f6fb3ff }
+        "data" => 0x2f8a6eff
+        "declaration" => 0x7a5bc4ff
+        _ => BAD
+    }
+}
+
+/// From the graph to the screen.
+pub struct View {
+    cam: Camera
+    w: f64
+    h: f64
+    /// What a trace leaves lit.
+    lit: Vec<bool>
+    tracing: bool
+    /// How much of a node is only its title, 0 to 1.
+    far: f64
+}
+
+pub fn View.x(v: View, x: f64) -> f64 { (x-v.cam.x)*v.cam.z }
+pub fn View.y(v: View, y: f64) -> f64 { (y-v.cam.y)*v.cam.z }
+pub fn View.rect(v: View, r: Rect) -> Rect { Rect { x:v.x(r.x), y:v.y(r.y), w:r.w*v.cam.z, h:r.h*v.cam.z } }
+pub fn View.sees(v: View, r: Rect) -> bool { r.right() > -40.0 && r.x < v.w+40.0 && r.bottom() > -40.0 && r.y < v.h+40.0 }
+
+/// The canvas as it is this frame. What's still gliding or swinging moves on, and the page is
+/// asked for another frame while anything does.
+pub fn paint(mut a: App) -> Pen {
+    let p = Pen {}
+    if a.project.brains.is_empty() { return p }
+    let b = a.project.brains[a.at].clone()
+    let gliding = a.drag.kind != "move" && glide(mut a.motion)
+    if gliding { shift(mut b,a.motion.keys,a.motion.gx.to_i64(),a.motion.gy.to_i64()) }
+    let s = look_at(b)
+    let paths = [if s.ends[i].drawn { curves(b,s,i) } else { Vec.new<Curve>() } for i in 0..b.wires.len()]
+    let turning = turn_far(mut a.motion,a.camera().z < a.far_at,a.motion.brain != b.id)
+    let swinging = swing_on(mut a.motion,b,mut paths)
+    a.motion.lapse = 0.0
+    if gliding || swinging || turning { ask(mut a,"frame","") }
+    let v = View { cam:a.camera(), w:a.w, h:a.h, lit:traced(a), tracing:a.trace != "", far:a.motion.far*a.motion.far*(3.0-2.0*a.motion.far) }
+    paint_ground(mut p,v)
+    for i in 0..b.frames.len() { paint_frame(mut p,a,v,b.frames[i]) }
+    for g in 0..b.groups.len() { if !b.groups[g].collapsed { paint_group_open(mut p,a,v,b.groups[g],s.boxes[g]) } }
+    // Execution lies over data, and what's picked over both.
+    let picked = [a.picked("w:${w.key()}") for w in b.wires]
+    for top in [false,true] { for exec in [false,true] {
+        for i in 0..b.wires.len() { if picked[i] == top && (b.wires[i].ty == "exec") == exec { paint_wire(mut p,a,v,b,paths[i],i) } }
+    } }
+    for t in 0..b.ties.len() { paint_tie(mut p,a,v,b.ties[t],s.cables[t]) }
+    let bad = worst(a.project,b)
+    for i in 0..b.nodes.len() { if s.folded[i].is_none() { paint_node(mut p,a,v,b,i,bad[i]) } }
+    for g in 0..b.groups.len() { if b.groups[g].collapsed { paint_group(mut p,a,v,b,s,g,bad) } }
+    paint_names(mut p,a,v,b,s)
+    for m in b.marks { paint_mark(mut p,a,v,m) }
+    for c in b.comments { paint_comment(mut p,a,v,b,s,c) }
+    paint_gesture(mut p,a,v,b,s)
+    paint_peers(mut p,a,v,b)
+    if a.w > 900.0 { paint_map(mut p,a,b,s) }
+    p
+}
+
+/// Dots where nodes land and a line every eight of them. Their spacing never changes: they
+/// scale with the graph, and fade out before they get too close to tell apart.
+priv fn paint_ground(mut p: Pen, v: View) {
+    let step = GRID.to_f64()*v.cam.z
+    paint_lines(mut p,v,step*64.0,mix(DOTS,DIM,0.1))
+    paint_lines(mut p,v,step*8.0,fade(DOTS,(step*8.0-10.0)/40.0))
+    if step > 7.0 { draw_dots(mut p,first(v.cam.x,v.cam.z,step),first(v.cam.y,v.cam.z,step),step,std.num.clamp(step/18.0,0.7,1.6),fade(mix(DOTS,DIM,0.24),(step-7.0)/7.0)) }
+}
+
+/// Where the first of something every `step` pixels falls on the screen.
+priv fn first(origin: f64, z: f64, step: f64) -> f64 { let x = -(origin*z); x-std.f64.floor(x/step)*step }
+
+priv fn paint_lines(mut p: Pen, v: View, step: f64, color: u32) {
+    if step < 10.0 { return }
+    path_start(mut p)
+    let x = first(v.cam.x,v.cam.z,step)
+    while x < v.w { path_move(mut p,x,0.0); path_line(mut p,x,v.h); x += step }
+    let y = first(v.cam.y,v.cam.z,step)
+    while y < v.h { path_move(mut p,0.0,y); path_line(mut p,v.w,y); y += step }
+    path_stroke(mut p,color,1.0,0.0,false)
+}
+
+priv fn badness(level: str) -> u64 { match level { "error" => 3, "warning" => 2, _ => 1 } }
+
+/// How bad each node's worst problem is: 0 fine, 1 info, 2 warning, 3 error.
+priv fn worst(p: Project, b: Brain) -> Vec<u64> {
+    let out = Vec.filled<u64>(b.nodes.len(),0)
+    for x in b.issues {
+        let .Some(i) = b.find(x.node) else { continue }
+        out[i] = std.num.max(out[i],badness(x.level))
+    }
+    for e in b.echoes {
+        let .Some(i) = b.find(e.node) else { continue }
+        if e.brain < p.brains.len() && e.issue < p.brains[e.brain].issues.len() { out[i] = std.num.max(out[i],badness(p.brains[e.brain].issues[e.issue].level)) }
+    }
+    out
+}
+
+priv fn paint_frame(mut p: Pen, a: App, v: View, f: Frame) {
+    let r = v.rect(frame_rect(f))
+    if !v.sees(r) { return }
+    let tone = if f.color == "" { 0x7f8ea3ff } else { ink_color(f.color) }
+    let picked = a.picked("f:${f.id}")
+    let radius = std.num.min(12.0*v.cam.z,12.0)
+    draw_box(mut p,r,radius,radius,fade(tone,0.07),if picked { PICK } else { fade(tone,0.38) },if picked { 2.0 } else { 1.0 })
+    let size = std.num.max(15.0*v.cam.z,12.0)
+    if a.edit.kind != "frame" || a.edit.key != "f:${f.id}" {
+        draw_text(mut p,if f.title == "" { "Frame" } else { f.title.clone() },r.x+size*0.8,r.y+size*1.05,size,true,mix(tone,0xffffffff,0.35),0.0,r.w-size*1.6)
+    }
+    if picked { draw_disc(mut p,r.right(),r.bottom(),4.5,PICK,GROUND,1.5) }
+}
+
+priv fn paint_group_open(mut p: Pen, a: App, v: View, g: Group, box_: Rect) {
+    let r = v.rect(box_)
+    if !v.sees(r) { return }
+    let tone = if g.color == "" { 0xab8bfaff } else { ink_color(g.color) }
+    let picked = a.picked("g:${g.id}")
+    let radius = std.num.min(12.0*v.cam.z,12.0)
+    draw_box(mut p,r,radius,radius,fade(tone,0.05),if picked { PICK } else { fade(tone,0.3) },if picked { 2.0 } else { 1.0 })
+    if v.cam.z < 0.3 { return }
+    let z = v.cam.z
+    draw_box(mut p,Rect { x:r.x, y:r.y, w:r.w, h:34.0*z },radius,0.0,fade(tone,0.12),0,0.0)
+    draw_icon(mut p,"caret-down",r.x+16.0*z,r.y+17.0*z,13.0*z,tone)
+    draw_text(mut p,g.name,r.x+30.0*z,r.y+17.0*z,13.0*z,true,mix(tone,0xffffffff,0.5),0.0,r.w-90.0*z)
+    draw_text(mut p,"${g.nodes.len()}",r.right()-14.0*z,r.y+17.0*z,12.0*z,false,fade(tone,0.9),2.0,0.0)
+}
+
+/// What's said above a node: a dark card in a colour, with that colour down its left edge.
+priv fn draw_card(mut p: Pen, r: Rect, tone: u32, k: f64, share: f64) {
+    draw_box(mut p,r,4.0,4.0,fade(mix(BODY,tone,0.26),share),fade(mix(BODY,tone,0.7),share),1.0)
+    draw_box(mut p,Rect { x:r.x, y:r.y, w:3.0*std.num.max(k,1.0), h:r.h },2.0,2.0,fade(tone,share),0,0.0)
+}
+
+// Wires.
+
+priv fn trace_path(mut p: Pen, v: View, path: Vec<Curve>) {
+    path_start(mut p)
+    path_move(mut p,v.x(path[0].x),v.y(path[0].y))
+    for c in path { path_curve(mut p,v.x(c.a),v.y(c.b),v.x(c.c),v.y(c.d),v.x(c.u),v.y(c.v)) }
+}
+
+priv fn paint_wire(mut p: Pen, a: App, v: View, b: Brain, path: Vec<Curve>, i: u64) {
+    if path.is_empty() { return }
+    let e = path[path.len()-1]
+    let w = b.wires[i]
+    let low = path[0]
+    let bounds = span(low.x,low.y,e.u,e.v)
+    for c in path { bounds = bounds.join(span(c.x,c.y,c.u,c.v)).join(span(c.a,c.b,c.c,c.d)) }
+    if !v.sees(v.rect(bounds)) { return }
+    let key = "w:${w.key()}"
+    let picked = a.picked(key)
+    let hot = a.hot == key
+    // Everything on a picked node stands out from the rest.
+    let near = a.picked("n:${w.source}") || a.picked("n:${w.target}")
+    let shown = !v.tracing || (v.lit[w.from] && v.lit[w.to])
+    let exec = w.ty == "exec"
+    let z = v.cam.z
+    let lit = hot || near || picked
+    let width = std.num.max((if exec { if lit { 5.0 } else { 4.0 } } else if lit { 3.0 } else { 2.0 })*z,1.0)
+    let color = if w.error != "" { BAD } else { w.color }
+    trace_path(mut p,v,path)
+    if picked { path_stroke(mut p,fade(PICK,0.35),width+4.0*std.num.max(z,0.7),0.0,false) }
+    path_stroke(mut p,RIM,width+2.0*std.num.min(1.0,1.2*z),0.0,false)
+    let strength = if !shown { 0.12 } else if picked || hot || near { 1.0 } else if exec { 0.95 } else { 0.8 }
+    path_stroke(mut p,fade(color,strength),width,if w.error == "" { 0.0 } else { 6.0 },false)
+    if v.tracing && shown { path_stroke(mut p,fade(0xffffffff,0.85),std.num.max(width*0.55,1.2),7.0,true) }
+}
+
+/// A band across its bundle; picked, with a knob ahead to turn it and grips to space its wires.
+priv fn paint_tie(mut p: Pen, a: App, v: View, t: Tie, c: Cable) {
+    if c.seats.is_empty() { return }
+    let z = v.cam.z
+    let (x,y) = (v.x(c.x),v.y(c.y))
+    let half = (c.half+4.0)*z
+    if !v.sees(Rect { x:x-half, y:y-half, w:half*2.0, h:half*2.0 }) { return }
+    let picked = a.picked("t:${t.id}")
+    let color = if picked { PICK } else if a.hot == "t:${t.id}" { TEXT } else { 0xc9d3deff }
+    let (nx,ny) = (-c.dy*half,c.dx*half)
+    for (ink,width) in [(GROUND,7.0*z+2.5),(color,6.0*z)] {
+        path_start(mut p)
+        path_move(mut p,x-nx,y-ny)
+        path_line(mut p,x+nx,y+ny)
+        path_stroke(mut p,ink,width,0.0,false)
+    }
+    if !picked { return }
+    let (kx,ky) = (x+c.dx*KNOB,y+c.dy*KNOB)
+    path_start(mut p)
+    path_move(mut p,x,y)
+    path_line(mut p,kx,ky)
+    path_stroke(mut p,fade(PICK,0.7),1.0,0.0,false)
+    draw_disc(mut p,kx,ky,4.5,GROUND,PICK,1.5)
+    if c.seats.len() < 2 { return }
+    for side in [-1.0f64,1.0f64] {
+        let (gx,gy) = (x-c.dy*(half+6.0)*side,y+c.dx*(half+6.0)*side)
+        draw_box(mut p,Rect { x:gx-3.5, y:gy-3.5, w:7.0, h:7.0 },1.5,1.5,GROUND,PICK,1.5)
+    }
+}
+
+/// How far ahead of a picked tie its knob is, on the screen.
+priv const KNOB: f64 = 24.0
+
+// Names and notes that stay readable when the graph is far away.
+
+priv fn paint_names(mut p: Pen, a: App, v: View, b: Brain, s: Scene) {
+    let taken = Vec.new<Rect>()
+    for i in 0..b.nodes.len() {
+        if s.folded[i].is_some() { continue }
+        let n = b.nodes[i]
+        let y = v.y(n.y.to_f64())-5.0
+        // An event is named above itself until its own title can be read.
+        let small = if v.far > 0.0 && n.kind == "event" { v.far*std.num.clamp((9.5-far_title(n.title,n.w.to_f64(),n.h.to_f64()).1*v.cam.z)/1.5,0.0,1.0) } else { 0.0 }
+        if small > 0.0 {
+            let w = text_width(n.title,12.0,true)+20.0
+            let r = Rect { x:v.x(n.x.to_f64()), y:y-22.0, w, h:22.0 }
+            if v.sees(r) && !taken.any({ t => t.meets(r) }) {
+                draw_card(mut p,r,if a.colors == "halo" { halo_color(n) } else { node_color(n) },1.0,small)
+                draw_text(mut p,n.title,r.x+11.0,r.y+11.5,12.0,true,fade(TEXT,small),0.0,0.0)
+                taken.push(r)
+                y -= 26.0*small
+            }
+        }
+        let .Some(own) = note_rect(n,v.cam.z) else { continue }
+        let r = v.rect(own)
+        r.y = y-r.h+1.0-v.far
+        if !v.sees(r) || taken.any({ t => t.meets(r) }) { continue }
+        let tone = if n.tone == "" { 0x3fb2ffff } else { ink_color(n.tone) }
+        let k = r.h/(own.h)*(own.h/(wrap(n.note,12.0,std.num.max(n.w.to_f64()/std.num.max(1.0,0.9/v.cam.z),220.0)-20.0).len().to_f64()*16.0+10.0))
+        draw_card(mut p,r,tone,k,if v.tracing && !v.lit[i] { 0.2 } else { 1.0 })
+        let line = r.y+13.0*k
+        for t in wrap(n.note,12.0,std.num.max(n.w.to_f64()/std.num.max(1.0,0.9/v.cam.z),220.0)-20.0) {
+            draw_text(mut p,t,r.x+11.0*k,line,12.0*k,false,if v.tracing && !v.lit[i] { fade(TEXT,0.3) } else { TEXT },0.0,0.0)
+            line += 16.0*k
+        }
+        taken.push(r)
+    }
+}

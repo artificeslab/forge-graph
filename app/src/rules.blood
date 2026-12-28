@@ -1,0 +1,148 @@
+namespace scope
+
+//! Which wires the game takes, and `settle`, which works out everything a brain implies after a change.
+
+pub fn compatible(from: str, to: str) -> bool {
+    if from == "exec" || to == "exec" { return from == to }
+    from == to || to == "any" || to == "any_list" || (from == "string" && to == "identifier") || (from == "user_label" && to == "label")
+}
+
+/// 0 can't connect, 1 anything goes, 2 converts, 3 the same type.
+pub fn match_quality(from: str, to: str) -> u64 {
+    if !compatible(from,to) { return 0 }
+    if from == to { return 3 }
+    if to == "any" || to == "any_list" { 1 } else { 2 }
+}
+
+/// Why this wire can't be made, or "".
+pub fn refusal(b: Brain, from: u64, out: u64, to: u64, into: u64) -> str {
+    if from == to { return "You cannot connect a node to itself." }
+    let a = b.nodes[from].pins[out]
+    let z = b.nodes[to].pins[into]
+    if a.input || !z.input { return "A wire must go from an output to an input." }
+    if z.property { return "You cannot connect a wire to \"${z.label}\". Select its value on the node." }
+    if !compatible(a.ty,z.ty) { return "The output \"${pin_name(a)}\" has the type ${words(a.ty)}, but the input \"${pin_name(z)}\" needs the type ${words(z.ty)}. You cannot connect them." }
+    ""
+}
+
+/// `ui_message` reads as "Ui message".
+priv fn words(id: str) -> str {
+    let s = id.replace("_"," ").replace("-"," ")
+    if s == "exec" { return "Execution" }
+    if s.len() == 0 { return s }
+    "${std.text.upper(s[0..1].clone())}${s[1..s.len()]}"
+}
+
+/// The best pin of a node for the other end of a wire: the closest type, then a required one.
+pub fn best_pin(n: Node, ty: str, want_input: bool) -> Option<u64> {
+    let best: u64 = 0
+    let found: Option<u64> = .None
+    for i in 0..n.pins.len() {
+        let p = n.pins[i]
+        if p.input != want_input || p.property { continue }
+        let quality = if want_input { match_quality(ty,p.ty) } else { match_quality(p.ty,ty) }
+        if quality == 0 { continue }
+        let score = quality*10 + (if p.required { 1u64 } else { 0u64 }) + (if p.wires == 0 { 2u64 } else { 0u64 })
+        if score > best { best = score; found = .Some(i) }
+    }
+    found
+}
+
+/// Work out wire ends, names, wired pins and problems. Called after every finished change.
+pub fn settle(mut b: Brain) {
+    let index = Map.new<str,u64>()
+    for i in 0..b.nodes.len() {
+        index.insert(b.nodes[i].id.clone(),i)
+        for j in 0..b.nodes[i].pins.len() { b.nodes[i].pins[j].wires = 0 }
+    }
+    for i in 0..b.wires.len() {
+        let w = b.wires[i].clone()
+        w.whole = false
+        w.error = ""
+        w.ty = "unknown"
+        w.color = 0xff6b6bff
+        let a = index.lookup(w.source)
+        let z = index.lookup(w.target)
+        if a is .Some(s) && z is .Some(t) {
+            w.from = s
+            w.to = t
+            let o = b.nodes[s].pin(w.output,false)
+            let q = b.nodes[t].pin(w.input,true)
+            if o is .Some(p) {
+                b.nodes[s].pins[p].wires += 1
+                w.out = p
+                w.ty = b.nodes[s].pins[p].ty.clone()
+                w.color = b.nodes[s].pins[p].color
+            }
+            if q is .Some(p) {
+                b.nodes[t].pins[p].wires += 1
+                w.into = p
+            }
+            if o.is_some() && q.is_some() {
+                w.whole = true
+                w.error = refusal(b,s,w.out,t,w.into)
+            } else {
+                w.error = "This wire goes to the ${if o.is_none() { "output \"${w.output}\" of \"${b.nodes[s].name}\"" } else { "input \"${w.input}\" of \"${b.nodes[t].name}\"" }}, which does not exist. Fix: Delete the wire."
+            }
+        } else {
+            w.error = "This wire goes to a node that is not in this brain. Fix: Delete the wire."
+        }
+        b.wires[i] = move w
+    }
+    call_nodes(mut b)
+    for n in mut b.nodes { if n.def == "object-reference" { mark_unset(mut n) } }
+    name_events(mut b)
+    for n in mut b.nodes { measure(mut n) }
+    b.issues = check(b)
+}
+
+/// The object wired into a node, or into the area it watches: its name, or "".
+priv fn object_into(b: Brain, node: u64, deeper: bool) -> str {
+    for w in b.wires {
+        if !w.whole || w.to != node { continue }
+        let from = b.nodes[w.from]
+        let name = if from.def == "object-reference" { from.value("forge_object") } else if deeper && from.kind != "event" { object_into(b,w.from,false) } else { "" }
+        if name != "" { return name }
+    }
+    ""
+}
+
+/// An event about one object of the map is titled for it: "On Skull_Switch_01 Interacted".
+priv fn name_events(mut b: Brain) {
+    for i in 0..b.nodes.len() {
+        if b.nodes[i].kind != "event" || b.nodes[i].op != "" { continue }
+        let name = object_into(b,i,true)
+        if name == "" { continue }
+        let words = b.nodes[i].name.clone()
+        // The name is the area's where the event is about one: the object is whatever walks in.
+        let word = if words.contains("Area") { "Area" } else { "Object" }
+        let at = (try words.find(word)).ok()
+        b.nodes[i].title = if at is .Some(k) { "${words[0..k]}$name${words[k+word.len()..words.len()]}" } else { "$words: $name" }
+    }
+}
+
+/// A variable or event node is titled by what it touches: "Get kills", "Trigger Reset".
+priv fn name_node(mut n: Node, brain: str) {
+    n.symbol = ""
+    n.title = n.name.clone()
+    if watch_role(n.game) != "" { name_watch(mut n); return }
+    if n.op == "" { return }
+    let name = n.called.clone()
+    let reach = "Global"
+    let ty = ""
+    for p in n.pins {
+        if p.ty == "scope" && p.value != "" { reach = p.value.clone() }
+    }
+    if name == "" { return }
+    if n.op == "trigger" || n.op == "listen" {
+        let place = if n.def.contains("global") { "global" } else { brain.clone() }
+        n.symbol = "event/$place/$name"
+        n.title = if n.op == "trigger" { "Trigger $name" } else { name.clone() }
+        return
+    }
+    ty = n.def.clone()
+    for verb in ["declare-","get-","set-","increment-","toggle-","-variable"] { ty = ty.replace(verb,"") }
+    let place = if reach == "Local" { "Local $brain" } else { reach.clone() }
+    n.symbol = "variable/$place/$ty/$name"
+    n.title = "${n.name.split(" ").get(0) ?? "Get"} $name"
+}

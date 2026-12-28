@@ -1,0 +1,5 @@
+Package {
+    name: "scope"
+    entry: "scope.main"
+    deps: [Dep { name: "kit" }]
+}

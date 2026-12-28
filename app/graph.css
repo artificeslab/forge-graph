@@ -1,0 +1,98 @@
+/* Where things sit round the canvas. Their look is the kit's. */
+#stage {position:fixed;inset:0;touch-action:none}
+canvas {display:block;width:100vw;height:100vh}
+.left {left:12px;top:12px}
+.right {right:12px;top:12px}
+.title {max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;padding:0 6px}
+.left button span {max-width:200px;overflow:hidden;text-overflow:ellipsis}
+.faces {display:flex;padding:0 8px 0 4px}
+.tools {left:50%;bottom:14px;translate:-50% 0}
+.style {left:50%;bottom:66px;translate:-50% 0;gap:8px;padding:6px 8px}
+.style .swatches {padding:0 2px;flex-wrap:nowrap}
+.styles {display:grid;gap:10px}
+.styles .swatches {padding:0;gap:6px}
+.zoom {right:12px;bottom:14px}
+.zoom button:not(.bare) {width:52px;padding:0;font-variant-numeric:tabular-nums}
+.side {left:12px;top:66px;bottom:14px;display:flex}
+.side.folded {bottom:auto}
+.side-body {display:flex;flex-direction:column;min-width:0;border-left:1px solid var(--line)}
+.side-top {display:flex;align-items:center;gap:2px;height:42px;padding:0 6px 0 13px;flex:none}
+.side-top h2 {margin:0;font-size:13px;font-weight:600}
+.side-top .count {padding:0 7px}
+.side-top button {width:28px;height:28px}
+.side-find {padding:0 9px 9px;flex:none}
+.side-body .list {flex:1;padding:0 5px 8px}
+.side-body .row {min-height:28px;padding-top:4px;padding-bottom:4px;gap:8px}
+/* Rows out of sight are neither laid out nor painted. */
+.side-body .list>.row,.side-body .list>.line-row,.finder .list>.row {content-visibility:auto;contain-intrinsic-size:auto 28px}
+.side-body .row i .icon {width:15px;height:15px}
+.side-body .row span {white-space:nowrap}
+.side-body .row small {white-space:nowrap}
+.problems .row small {white-space:normal}
+.problems .row {align-items:flex-start}
+.side-body .group {margin-top:2px;border-radius:6px}
+.why {padding:1px 12px 7px 29px;font-size:12px;line-height:1.45}
+.more {margin:0 6px 8px 40px;font-size:12px;line-height:1.5;color:#b9c4d1}
+.more .line {margin:2px 0 8px}
+.fix-all {padding:0 8px 2px 24px}
+.more p {margin:2px 0 4px;-webkit-user-select:text;user-select:text}
+.more .row {margin-left:-8px;padding-left:8px}
+.rest {display:block;padding:2px 10px 6px 28px;color:var(--quiet)}
+.side-right .group {position:static;background:none;margin-top:2px}
+.side-right .line-row.inside {margin-left:18px}
+.tally {padding:0 13px 7px;font-size:12px}
+.side-body .renaming {width:auto}
+.line-row .renaming {flex:0 0 96px;padding:0}
+.side-right {right:12px;top:66px;width:304px;max-height:calc(100vh - 330px);overflow:auto}
+.list {overflow:auto;min-height:0;overscroll-behavior:contain}
+.short {max-height:270px}
+.pad {padding:10px 10px 8px}
+.none {padding:18px 14px;text-align:center}
+.none+button {margin:0 auto 16px;display:flex}
+.tight {padding:10px 10px 6px}
+.about {padding:0 10px 6px;font-size:12.5px;-webkit-user-select:text;user-select:text}
+.head {display:flex;gap:11px;padding:14px 14px 4px;align-items:flex-start}
+.head>div {flex:1;min-width:0}
+.head strong {display:block;font-size:14px;overflow-wrap:anywhere}
+.head i {display:grid;place-items:center;height:20px}
+.head i .icon {width:18px;height:18px}
+.pin {display:flex;align-items:center;gap:9px;min-height:28px;padding:2px 10px;color:#d5dde7}
+.pin span {flex:1;min-width:0}
+.pin em {width:9px;height:9px;border-radius:50%;background:currentColor;flex:none}
+.pin em.many {border-radius:2px}
+.pin em.arrow {border-radius:0;background:none;width:0;height:0;border:5px solid transparent;border-left:8px solid currentColor;border-right:0;margin:0 1px 0 0}
+.pin b {font-weight:400;color:var(--quiet);font-size:12px}
+.pin .value {height:24px;padding:0 9px;max-width:150px;justify-content:flex-start;background:var(--field);box-shadow:inset 0 0 0 1px var(--line);font-size:12px;overflow:hidden;text-overflow:ellipsis;display:block;line-height:24px}
+.pin+.row,.pin+.row~.row {padding-left:28px}
+.menu {width:244px;padding:5px;max-height:calc(100vh - 80px);overflow:auto}
+.names {width:280px}
+.choices {width:304px} .choices .short {max-height:340px}
+.menu .search {margin-bottom:5px}
+.finder {width:380px;padding:6px;display:flex;flex-direction:column}
+.finder .list {max-height:330px;margin-top:6px}
+.finder .row {min-height:30px;padding:4px 10px}
+.finder .about {border-top:1px solid var(--line);margin-top:6px;padding:8px 10px 4px}
+.talk {width:284px;padding:8px}
+.talk textarea {width:100%;resize:none;border-radius:var(--radius);background:var(--field);box-shadow:inset 0 0 0 1px var(--line);padding:8px 10px;outline:0;display:block;-webkit-user-select:text;user-select:text}
+.talk textarea+.line {margin-top:6px}
+.talk header button {height:26px;width:26px}
+.said {display:flex;gap:9px;padding:4px 4px 10px}
+.said p {color:#d5dde7;white-space:pre-wrap;-webkit-user-select:text;user-select:text}
+.typing {position:fixed;margin:0;padding:0 6px;border-radius:5px;background:#0b0f16;color:#e8edf4;outline:1.5px solid var(--pick);outline-offset:0;resize:none;-webkit-user-select:text;user-select:text}
+.typing.note {padding:6px 8px;border-radius:8px}
+.typing.mark {background:none;outline-style:dashed;outline-width:1px;line-height:1.4;font-weight:600;padding:0 4px;overflow:hidden}
+.welcome {position:fixed;left:50%;top:50%;translate:-50% -50%;display:grid;gap:10px;width:250px;text-align:center}
+.welcome strong {font-size:22px;margin-bottom:10px;letter-spacing:-.01em}
+.welcome button {height:40px}
+.welcome small {margin-top:4px}
+.toast {left:50%;bottom:72px;translate:-50% 0;padding:8px 14px;color:#d5dde7;pointer-events:none}
+.keys {display:grid;grid-template-columns:1fr auto;gap:7px 24px}
+.keys kbd {text-align:right;color:var(--soft);font-size:12px}
+.command {margin:0;padding:10px 12px;border-radius:var(--radius);background:var(--field);box-shadow:inset 0 0 0 1px var(--line);color:#d5dde7;white-space:pre-wrap;overflow-wrap:anywhere}
+.dialog hr {margin:2px 0}
+.dialog .row {padding-left:4px}
+.dialog .field.grow {flex:1}
+#update {left:50%;top:12px;translate:-50% 0;padding:5px 5px 5px 16px;background:#17304a}
+#update[hidden] {display:none}
+@media (max-width:1100px) {.title {display:none} .side {bottom:76px}}
+#style:not(:empty)~#hint .toast {bottom:122px}

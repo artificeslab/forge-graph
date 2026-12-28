@@ -1,0 +1,8 @@
+Package {
+    name: "viewer"
+    deps: [Dep { name: "scope" }, Dep { name: "kit" }]
+    ffi: Ffi {
+        symbols: ["show", "kept", "start", "step", "pack", "save"]
+        common: Link { ld_flags: ["--allow-undefined", "--export-memory"] }
+    }
+}

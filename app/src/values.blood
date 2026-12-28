@@ -1,0 +1,224 @@
+namespace scope
+
+//! What a value is called where a person reads it. The pin keeps the name the catalogue has.
+
+/// A team's name, its colour and its icon in the game.
+priv const TEAMS: [(str, u32, str); 8] = [
+    ("Eagle",0xd43333ff,"477"), ("Cobra",0x4367a3ff,"475"), ("Hades",0xe5ca68ff,"478"), ("Valkyrie",0x4da44dff,"482")
+    ("Rampart",0xab74e2ff,"481"), ("Cutlass",0xbe126fff,"476"), ("Valor",0xf88e43ff,"483"), ("Hazard",0x1faccaff,"479")
+]
+
+priv fn team_of(value: str) -> Option<u64> {
+    if !value.starts_with("Team ") { return .None }
+    let k = (try std.num.parse_u64(value[5..value.len()].trim())).ok() ?? 0
+    if k == 0 || k > 8 { .None } else { .Some(k-1) }
+}
+
+/// What the game uses for an input left empty, where that isn't 0, off or nothing: the node's
+/// own defaults.
+priv const PRESETS: [(str, str, str); 66] = [
+    ("AI Wave Options","Delay Spawn Until Budget","true"), ("AI Wave Options","Extermination Percentage","100"), ("Activate Spartan Tracking","Mode","Normal")
+    ("Add Wave to Wave Manager","Wave Manager","Default"), ("Attempt to Enter Vehicle","Preferred Seat","Any"), ("Combine Object Lists","Combine to First List","true")
+    ("End Current Wave","Wave Manager","Default"), ("Get Current Wave Status","Wave Manager","Default"), ("Get Firefight Custom Set State","Forge Active Group Index","1")
+    ("Get Wave Manager Status","Wave Manager","Default"), ("Give Player New Weapon","Wait Until Completion","true"), ("Give Player Specific Weapon","Wait Until Completion","true")
+    ("Give Unit New Weapon","Wait Until Completion","true"), ("Give Unit Specific Weapon","Wait Until Completion","true"), ("On Wave End","Wave Manager","Default")
+    ("On Wave Start","Wave Manager","Default"), ("Play Music Track For All Players","Target Volume Percentage","100"), ("Play Music Track For Player","Target Volume Percentage","100")
+    ("Play Music Track For Team","Target Volume Percentage","100"), ("Push Splash to All Players","Duration in Seconds","5"), ("Push Splash to Player","Duration in Seconds","5")
+    ("Push Splash to Team","Duration in Seconds","5"), ("Remove Bot Ambitions From Object","Only Specific Ambition Type","true"), ("Remove Upcoming Waves","Wave Manager","Default")
+    ("Reset Object","Reset Position","true"), ("Reset Object","Reset Rotation","true"), ("Reset Object","Reset Velocity","true")
+    ("Set Distance Filter Player Visibility","Pass","true"), ("Set Distance Filter Team Visibility","Pass","true"), ("Set Filter Type","Filter Type","Passes Any")
+    ("Set Global AI Difficulty","Difficulty","Normal"), ("Set Global AI Difficulty","CoOp Scalar","Dynamic"), ("Set NavMarker Base Filter Player Visibility","Pass","true")
+    ("Set NavMarker Base Filter Team Visibility","Pass","true"), ("Set NavMarker Docking Filter All Players Visibility","Pass","true"), ("Set NavMarker Docking Filter Player Visibility","Pass","true")
+    ("Set NavMarker Docking Filter Team Visibility","Pass","true"), ("Set NavMarker Enabled","Enabled","true"), ("Set NavMarker Progress","State","Friendly")
+    ("Set NavMarker Type","Type","Objective"), ("Set Negate Line of Sight To Object Center Filter","Negate","true"), ("Set Negate Line of Sight To Player Filter","Negate","true")
+    ("Set Negate Player Base Filter","Negate","true"), ("Set Negate Player Distance Filter","Negate","true"), ("Set Negate Player Docking Filter","Negate","true")
+    ("Set Negate Sprinted Recently Filter","Negate","true"), ("Set Negate Team Base Filter","Negate","true"), ("Set Negate Team Distance Filter","Negate","true")
+    ("Set Negate Team Docking Filter","Negate","true"), ("Set Negate Trigger Volume Docking Filter","Negate","true"), ("Set Negate Trigger Volume Filter","Negate","true")
+    ("Set Player Weapons Lowered","Enabled","true"), ("Set Prompt Widget for Player","Display Custom Input","Off"), ("Set Skull Enabled","Enabled","true")
+    ("Set Spawn Point Enabled","Enabled","true"), ("Set Sprinted Recently Filter","LookbackTime","1"), ("Set Squad Follow Object","Follow Radius","50")
+    ("Set Took Damage Filter","LookbackTime","1"), ("Set Vehicle Enterable By Player","Enterable By Player","true"), ("Set Visibility Filter Type","Type","Passes All")
+    ("Start Object Audio Loop","Is Enemy Sound","true"), ("Start Object Audio Loop","Is Ally Sound","true"), ("Stop Object Audio Loop","Stop Ally Sound","true")
+    ("Stop Object Audio Loop","Stop Enemy Sound","true"), ("Teleport Player","Teleport Player's Vehicle","true"), ("Teleport Unit","Teleport Unit's Vehicle","true")
+]
+
+/// "" when the game has none of its own.
+priv fn preset_of(game: str, alias: str) -> str {
+    for (node,pin,value) in PRESETS { if node == game && pin == alias { return value.clone() } }
+    ""
+}
+
+/// Whether a switch is on in the game, set or left alone.
+priv fn is_ticked(p: Pin) -> bool { (if p.value == "" { std.text.lower(p.preset) } else { std.text.lower(p.value) }) is "true" | "1" }
+
+priv fn flipped(p: Pin) -> str { if is_ticked(p) { "false" } else { "true" } }
+
+priv fn is_picked(p: Pin) -> bool { p.editor == "Enum" }
+
+/// The field that opens on a value.
+priv fn editor_of(p: Pin, key: str) -> Editor {
+    Editor { kind:if is_picked(p) { "choice" } else { "value" }, key:key.clone(), pin:p.id.clone(), text:if p.value == "" || is_picked(p) { "" } else { value_text(p) }, was:p.value.clone() }
+}
+
+/// The types that are pictures, and are shown with one.
+priv fn has_art(ty: str) -> bool { ty is "team" | "node_icon" | "nav_marker_icon" | "nav_marker_icon_advanced" }
+
+/// A value shown with a picture. Three of the game's marker icons have none in its artwork.
+priv fn is_pictured(ty: str, value: str) -> bool { has_art(ty) && !(value is "" | "KOTH" | "Cancel" | "Spartan Helmet") }
+
+/// One of the game's choices, in words.
+priv fn choice_name(ty: str, value: str) -> str {
+    if ty == "team" && team_of(value) is .Some(k) { return "$value · ${TEAMS[k].0}" }
+    if has_art(ty) && (try value.find(" / ")).ok() is .Some(i) { return value[i+3..value.len()].clone() }
+    value.clone()
+}
+
+/// A pin's value as a person reads it.
+priv fn value_text(p: Pin) -> str {
+    if p.value == "" {
+        if p.preset != "" { return choice_name(p.ty,p.preset) }
+        return match p.editor { "Number" => "0", "Vector3" => "x, y, z", "Boolean" => if p.id == "value" { "—" } else { "false" }, _ => if p.id == "forge_object" { "unnamed" } else if p.ty == "identifier" { "name" } else { "—" } }
+    }
+    // The game keeps 32 bits of a number, so 1.2 comes back as 1.2000000476837158.
+    if p.editor == "Number" && p.value.len() > 8 && p.value.contains(".") {
+        if (try std.num.parse_f64(p.value)).ok() is .Some(v) { return "${v.to_f32()}" }
+    }
+    if p.value.starts_with("{") {
+        if (try std.json.Value.parse(p.value)).ok() is .Some(v) && v.get_view("x").is_some() {
+            return "${read(v,"x")}, ${read(v,"y")}, ${read(v,"z")}"
+        }
+    }
+    choice_name(p.ty,p.value)
+}
+
+/// The number of a choice's picture in the game's artwork, or "".
+priv fn art_of(c: Catalog, ty: str, value: str) -> str {
+    if value == "" || !has_art(ty) { return "" }
+    if ty == "team" { return if team_of(value) is .Some(k) { TEAMS[k].2.clone() } else { "" } }
+    // The short list of marker icons starts the long one, which has their pictures.
+    let .Some(i) = c.choices_of(if ty == "nav_marker_icon" { "nav_marker_icon_advanced" } else { ty.clone() }) else { return "" }
+    let .Some(k) = c.choices[i].values.find_index({ v => v == value }) else { return "" }
+    c.choices[i].icons.get_cloned(k) ?? ""
+}
+
+/// A value the game has no choice for. A number is one from a newer game than this list.
+priv fn is_strange(c: Catalog, p: Pin) -> bool {
+    if p.value == "" || p.editor != "Enum" || (try std.num.parse_u64(p.value)).ok().is_some() { return false }
+    let .Some(i) = c.choices_of(p.ty) else { return false }
+    !c.choices[i].values.contains(p.value)
+}
+
+/// Give the values that are pictures their picture. Each is looked up once.
+priv fn dress(mut b: Brain, c: Catalog) {
+    for n in mut b.nodes { for p in mut n.pins {
+        if !p.input || !has_art(p.ty) || p.art_for == p.value { continue }
+        p.art = art_of(c,p.ty,p.value)
+        p.art_for = p.value.clone()
+    } }
+}
+
+/// The choices that fit what's typed: the same, then starting so, then with it anywhere.
+priv fn choices_for(a: App, c: Catalog, p: Pin) -> Vec<str> {
+    let query = std.text.lower(a.edit.text.trim())
+    let all = c.offers(p.ty)
+    if query == "" { return all }
+    let ranks: [Vec<str>; 3] = [[],[],[]]
+    for v in all {
+        let (name,plain) = (std.text.lower(choice_name(p.ty,v)),std.text.lower(v))
+        if name == query || plain == query { ranks[0].push(v.clone()) }
+        else if name.starts_with(query) || plain.starts_with(query) || name.ends_with(" $query") { ranks[1].push(v.clone()) }
+        else if name.contains(query) || plain.contains(query) { ranks[2].push(v.clone()) }
+    }
+    let out = Vec.new<str>()
+    for r in ranks { for v in r { out.push(v.clone()) } }
+    out
+}
+
+/// The most rows a list shows at once; the rest are found by searching.
+priv const LONGEST: u64 = 300
+
+/// A dropdown of the game's own values, searched as it's typed in. A long list opens on its parts.
+priv fn choice_html(a: App, c: Catalog, p: Pin, x: f64, y: f64) -> str {
+    let found = choices_for(a,c,p)
+    let left = std.num.clamp(x,8.0,std.num.max(a.w-328.0,8.0))
+    let top = std.num.clamp(y,8.0,std.num.max(a.h-400.0,8.0))
+    let h = "<div class='panel pop menu choices' style='left:${px(left)};top:${px(top)}'>${kit.search("choice",a.edit.text,"Search")}<div class='list short'>"
+    if p.value != "" && a.edit.text == "" { h.push(kit.row("choose:","Clear",kit.Row { glyph:"eraser" })) }
+    let shelves: Vec<Shelf> = if c.choices_of(p.ty) is .Some(i) { c.choices[i].shelves.clone() } else { [] }
+    if a.edit.text == "" && !shelves.is_empty() {
+        for k in 0..shelves.len() {
+            let open = if a.edit.shelf == "" { shelves[k].members.any({ m => found[m] == p.value }) } else { a.edit.shelf == "$k" }
+            h.push(kit.head("shelf:${if open { "none".clone() } else { "$k" }}",shelves[k].name,kit.Row { caret:if open { "open" } else { "shut" }, count:"${shelves[k].members.len()}" }))
+            if open { for m in shelves[k].members { h.push(choice_row(c,p,found[m],true)) } }
+        }
+        return "$h</div></div>"
+    }
+    for i in 0..std.num.min(found.len(),LONGEST) { h.push(choice_row(c,p,found[i],false)) }
+    if found.len() > LONGEST { h.push("<p class='none'>${found.len()-LONGEST} more. Search to find them.</p>") }
+    if found.is_empty() { h.push("<p class='none'>No match</p>") }
+    "$h</div></div>"
+}
+
+priv fn choice_row(c: Catalog, p: Pin, value: str, inside: bool) -> str {
+    let on = value == p.value
+    let name = choice_name(p.ty,value)
+    if inside && (try value.find(" / ")).ok() is .Some(i) { name = value[i+3..value.len()].clone() }
+    let shelf = if !inside && has_art(p.ty) && (try value.find(" / ")).ok() is .Some(i) { value[0..i].clone() } else { "" }
+    let r = kit.Row { on, detail:shelf, glyph:if on && !has_art(p.ty) { "check" } else { "" }, picture:art_of(c,p.ty,value) }
+    if p.ty == "team" && team_of(value) is .Some(k) { r.tone = hex_text(TEAMS[k].1) }
+    if c.choices_of(p.ty) is .Some(i) && c.choices[i].heard && c.choices[i].values.find_index({ v => v == value }) is .Some(k) {
+        r.end = kit.listen("sounds/${c.choices[i].stored[k]}.mp3",p.ty == "audio_loop")
+    }
+    kit.row("choose:$value",name,r)
+}
+
+/// Every type that's picked from a list, and what can go wrong with one.
+test "every choice of every type has its name, its picture and its place" {
+    let c = provide { std.sys.Host } { open_catalog(build_catalog()?) }
+    for t in c.types {
+        if t.editor != "Enum" || t.id is "spawn_order" | "combat_state" { continue }
+        let list = c.choices[c.choices_of(t.id) ?? 9999]
+        assert list.values.len() > 1
+        assert list.shelves.is_empty() || sum_of(list.shelves) == list.values.len()
+        for v in list.values {
+            assert choice_name(t.id,v) != ""
+            if has_art(t.id) { assert art_of(c,t.id,v) != "" || !is_pictured(t.id,v) }
+        }
+    }
+    assert choice_name("team","Team 2") == "Team 2 · Cobra"
+    // The game writes its labels so, some with a colon and some without.
+    assert choice_name("label","user:Romeo") == "user:Romeo" && choice_name("label","User Olive") == "User Olive"
+    assert choice_name("node_icon","Event Feed / BR75 B") == "BR75 B"
+    assert choice_name("voiceover","Announcer - Match / Overtime") == "Announcer - Match / Overtime"
+}
+
+priv fn sum_of(s: Vec<Shelf>) -> u64 { let n: u64 = 0; for x in s { n += x.members.len() }; n }
+
+test "a choice is found by the name that's shown, the nearest first" {
+    let c = provide { std.sys.Host } { open_catalog(build_catalog()?) }
+    let a = App.fresh(1)
+    let n = blank(c,"1","Team")
+    let p = n.pins[n.pins.find_index({ q => q.input }) ?? 0]
+    assert choices_for(a,c,p).len() == 8
+    a.edit.text = "cob"
+    assert choices_for(a,c,p) == ["Team 2"]
+    let m = blank(c,"2","Create UI Message")
+    a.edit.text = "go"
+    let word = m.pins[m.pins.find_index({ q => q.ty == "string" }) ?? 0]
+    assert choices_for(a,c,word)[0] == "Go"
+    // Only the game's words: nothing typed becomes a choice.
+    a.edit.text = "my own words"
+    assert is_picked(word) && choices_for(a,c,word).is_empty()
+}
+
+test "an input left empty shows what the game uses for it" {
+    let c = provide { std.sys.Host } { open_catalog(build_catalog()?) }
+    for (game,alias,value) in PRESETS {
+        let n = blank(c,"1",game)
+        let .Some(j) = pin_of(n,alias,true) else { assert false; return }
+        assert n.pins[j].preset == value
+        if n.pins[j].editor == "Enum" { assert c.offers(n.pins[j].ty).contains(value) }
+    }
+    let n = blank(c,"1","Combine Object Lists")
+    let j = pin_of(n,"Combine to First List",true) ?? 0
+    assert is_ticked(n.pins[j]) && flipped(n.pins[j]) == "false" && !is_off(n,"Combine to First List")
+}

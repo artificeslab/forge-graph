@@ -1,0 +1,78 @@
+namespace server
+
+//! Models, over MCP's HTTP transport: one JSON-RPC message in, one answer out, nothing kept
+//! between them but the project. `/mcp/<project>` is one project; `/mcp` is all of them, for a
+//! bot's model: every tool there takes the project, and one makes a new one.
+
+priv fn answer(id: str, result: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}" }
+priv fn refuse(id: str, code: i64, why: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${std.json.encode(why)}}}" }
+priv fn told(text: str, bad: bool) -> str { "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}],\"isError\":$bad}" }
+
+priv const MAKE: str = r#"{"name":"new_project","description":"Open a published Halo Infinite map, mode or prefab's scripts as a new project that people can join in a browser. Gives its link, its id for the other tools and the problems found.","inputSchema":{"type":"object","properties":{"link":{"type":"string","description":"A Waypoint link, or a whole post with one in it"},"question":{"type":"string","description":"What the person says goes wrong. It's shown on the canvas."},"by":{"type":"string","description":"Who asked"}},"required":["link"]}}"#
+
+/// The tools with the project to use them on.
+priv fn all_tools() -> str {
+    let project = "\"properties\":{\"project\":{\"type\":\"string\",\"description\":\"The project's id or link\"}"
+    let each = scope.agent_tools().replace("\"inputSchema\":{\"type\":\"object\",\"properties\":{}","\"inputSchema\":{\"type\":\"object\",$project}")
+    each = each.replace("\"inputSchema\":{\"type\":\"object\",\"properties\":{\"","\"inputSchema\":{\"type\":\"object\",$project,\"")
+    "[$MAKE,${each.trim()[1..each.trim().len()]}"
+}
+
+/// A project's id, alone or at the end of its link.
+priv fn id_in(text: str) -> str {
+    let cut = text.trim().replace("#","/").replace("?","/").split("/")
+    for bit in cut { if is_room(bit) { return bit.clone() } }
+    ""
+}
+
+/// Use a tool on a project, as anyone in it sees.
+priv fn on_project(hall: std.sync.Shared<std.sync.Mutex<Hall>>, conf: Conf, room: str, name: str, args: str) -> (str, bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, http.SseHub } {
+    let now = clock()
+    let peers: Option<Vec<scope.Peer>> = std.sync.Shared.with_mutex(hall,{ mut h => if find_room(mut h,room,now) is .Some(at) { Option<Vec<scope.Peer>>.Some([p.peer.clone() for p in h.rooms[at].here if !p.peer.model]) } else { Option<Vec<scope.Peer>>.None } })
+    let .Some(who) = peers else { return ("There is no such project",true) }
+    let s = done(Job { do:"tool", root:conf.root.clone(), site:conf.site.clone(), room:room.clone(), name:name.clone(), args:args.clone(), peers:who })
+    take_said(hall,room,s)
+    (s.text.clone(),s.bad)
+}
+
+/// Put what a model did in the project.
+priv fn take_said(hall: std.sync.Shared<std.sync.Mutex<Hall>>, room: str, s: Said) needs { std.sys.Fs, std.sys.Clock, http.SseHub } {
+    let now = clock()
+    std.sync.Shared.with_mutex(hall,{ mut h =>
+        if find_room(mut h,room,now) is .Some(at) {
+            let _: Option<scope.Reply> = try exchange(mut h,at,"model",0,s.changes)
+            if s.me.id != "" { let _ = meet(mut h,at,s.me,now) }
+        }
+    })
+}
+
+/// One message to `/mcp/<room>`, or to `/mcp` when `room` is "".
+priv fn mcp(hall: std.sync.Shared<std.sync.Mutex<Hall>>, conf: Conf, base: str, room: str, text: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, http.SseHub } {
+    let .Ok(req) = try std.json.Value.parse(text) else { return refuse("null",-32700,"Not JSON") }
+    // A message with no id wants no answer.
+    let .Some(tag) = req.get_view("id") else { return "" }
+    let id = tag.encode()
+    let params = req.get("params") ?? .Null
+    let now = clock()
+    if room != "" && !std.sync.Shared.with_mutex(hall,{ mut h => find_room(mut h,room,now).is_some() }) { return refuse(id,-32001,"That project is gone. Copy the line from Ask in the page again.") }
+    match read(req,"method") {
+        "initialize" => {
+            let version = read(params,"protocolVersion")
+            let guide = if room == "" { "Projects are Halo Infinite Forge scripts that people look at together in a browser. new_project makes one from a Waypoint link; give the person its link. The other tools take the project.\n\n${scope.agent_guide()}" } else { scope.agent_guide() }
+            answer(id,"{\"protocolVersion\":${std.json.encode(if version == "" { "2025-06-18" } else { version })},\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"forge-graph\",\"version\":\"1\"},\"instructions\":${std.json.encode(guide)}}")
+        }
+        "ping" => answer(id,"{}")
+        "tools/list" => answer(id,"{\"tools\":${if room == "" { all_tools() } else { scope.agent_tools() }}}")
+        "tools/call" => {
+            let args = params.get("arguments") ?? .Null
+            let name = read(params,"name")
+            if room == "" && name == "new_project" {
+                let m = new_project(hall,conf,base,read(args,"link"),read(args,"question"),read(args,"by"))
+                return answer(id,if m.why == "" { told("Project ${m.id}\n${m.report.post}\n${m.url}",false) } else { told(m.why,true) })
+            }
+            let (said,bad) = on_project(hall,conf,if room == "" { id_in(read(args,"project")) } else { room.clone() },name,args.encode())
+            answer(id,told(said,bad))
+        }
+        _ => refuse(id,-32601,"No such method")
+    }
+}

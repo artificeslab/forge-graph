@@ -1,0 +1,115 @@
+namespace scope
+
+//! What the game's nodes do that their names don't say.
+
+/// One menu item is made again for every wire from it, and these only work on the item itself.
+priv const TOUCHES_ITEM: [str; 8] = ["Remove Menu Item","Compare Menu Items","Set Menu Item Title","Set Menu Item Description","Set Menu Item Icon","Set Menu Item Enabled","Menu Item is in Menu","Set Menu Item Variable"]
+
+priv const COPIES_LIST: [str; 4] = ["Copy List and Add Object To It","Remove Object From List","Add Item to Generic List","Remove Item From Generic List"]
+
+priv fn check_quirks(b: Brain, l: Links, i: u64, mut out: Vec<Issue>) {
+    let n = b.nodes[i]
+    quirks_of_outputs(b,l,i,mut out)
+    quirks_of_lists(b,l,i,mut out)
+    quirks_of_traits(b,l,i,mut out)
+    if n.game == "Get Objects in Prefab" {
+        report(mut out,b,i,"","info","known-prefab-children","In a Custom Game, this node can miss the objects in the prefab. Fix: In Forge, set a User Label on the prefab. Then set it back to None.")
+    } else if n.game == "Spawn Mode Object" {
+        report(mut out,b,i,"","info","known-spawn-mode-object","This node copies only the objects of the mode. It cannot copy an object of the map. Fix: Use Clone Object for a map object.")
+    } else if n.game == "Remove Menu Item At Index" {
+        report(mut out,b,i,"","warning","known-menu-remove-order","\"Menu Index\" here is the order in which you added the items, not the slot. It changes when you remove an item. Fix: Use \"Remove Menu Item At Menu Index\".")
+    } else if n.game == "Set Menu Variable" && pin_of(n,"Value",true) is .Some(p) {
+        if feed(b,l,i,p) is .Some(w) {
+            if b.nodes[b.wires[w].from].op == "get" {
+                report(mut out,b,i,n.pins[p].id,"info","known-set-menu-variable","This node copies the menu items. If you change one menu later, the other menu does not change.")
+            }
+        } else { report(mut out,b,i,n.pins[p].id,"warning","known-set-menu-nothing","No menu is connected, so this node has no effect. Fix: Connect a menu variable.") }
+    } else if n.game.starts_with("On Generic Zone ") || n.game.starts_with("On Deliverable ") && n.game != "On Deliverable Scored" {
+        report(mut out,b,i,"","info","known-round-callbacks-stack","If the object stays between rounds, this event runs one more time in each round. In round 3, it runs three times.")
+    }
+}
+
+priv fn rolls(n: Node, p: Pin) -> bool { n.game == "Random" || n.game.starts_with("Random ") || n.game.starts_with("Get Random ") || p.alias == "Random Unit" }
+
+/// A pin's value decides a Branch, and is read again by something that Branch leads to.
+priv fn tested_then_used(b: Brain, l: Links, node: u64, pin: u64) -> bool {
+    let ends = Vec.new<u64>()
+    for w in l.out[node] { if b.wires[w].out == pin { ends.append_copy(readers_of(b,l,b.wires[w].to)) } }
+    ends.any({ e => b.nodes[e].game != "Branch" && above(b,l,e).any({ x => b.nodes[x.0].game == "Branch" && ends.contains(x.0) }) })
+}
+
+priv fn quirks_of_outputs(b: Brain, l: Links, i: u64, mut out: Vec<Issue>) {
+    let n = b.nodes[i]
+    for j in 0..n.pins.len() {
+        let p = n.pins[j]
+        if p.input || p.wires == 0 || p.ty == "exec" { continue }
+        if p.wires > 1 && n.kind == "data" && rolls(n,p) && tested_then_used(b,l,i,j) {
+            report(mut out,b,i,p.id,"warning","known-random-per-wire","Each wire from \"${pin_name(p)}\" gives a new random value. The Branch and the nodes after it get different values. Fix: Save the value in a variable before the Branch.")
+        }
+        if p.alias == "Hit Normal" && l.out[i].any({ w => b.wires[w].out == j && b.nodes[b.wires[w].to].game != "Normalize Vector" }) {
+            report(mut out,b,i,p.id,"warning","known-scaled-normal","\"Hit Normal\" has a length of 10, not 1. Fix: Send it through Normalize Vector first.")
+        }
+        if n.game == "On AI Unit Killed" && p.alias == "Killed Unit Position" && l.out[i].any({ w => b.wires[w].out == j && b.nodes[b.wires[w].to].game != "Scale Vectors" }) {
+            report(mut out,b,i,p.id,"warning","known-ai-killed-position","This position is 10 times too small. Fix: Multiply it by 10 with Scale Vector.")
+        }
+        if n.game == "On Round Start" && p.alias == "Round Number" {
+            report(mut out,b,i,p.id,"info","round-from-zero","The first round is 0, not 1.")
+        }
+    }
+    if n.game == "Menu Item" {
+        // Storing it is fine by itself, and a wrong one beside another wire.
+        let touched = l.out[i].any({ w => one_of(TOUCHES_ITEM,b.nodes[b.wires[w].to].game) && (l.out[i].len() > 1 || b.nodes[b.wires[w].to].op != "set") })
+        if touched {
+            report(mut out,b,i,"","warning","known-menu-item-copies","Each wire from this node makes a new menu item. ${if l.out[i].len() > 1 { "A change to one does not change the others." } else { "It is never the item that is in the menu." }} Fix: Save the item in a Menu Item variable, and read the variable.")
+        }
+    }
+}
+
+priv fn quirks_of_lists(b: Brain, l: Links, i: u64, mut out: Vec<Issue>) {
+    let n = b.nodes[i]
+    if one_of(COPIES_LIST,n.game) && l.out[i].is_empty() {
+        report(mut out,b,i,"","warning","known-list-copy-unused","This node makes a new list and does not change the original. Nothing uses the new list. Fix: Save the new list in a variable.")
+    }
+    // On by default: B's objects go into list A itself.
+    if n.game != "Combine Object Lists" { return }
+    let .Some(first) = pin_of(n,"Combine to First List",true) else { return }
+    if n.pins[first].wires > 0 || std.text.lower(n.pins[first].value) == "false" { return }
+    let .Some(p) = pin_of(n,"Object List A",true) else { return }
+    let .Some(w) = feed(b,l,i,p) else { return }
+    let from = b.nodes[b.wires[w].from]
+    if from.op != "get" { return }
+    // Putting the result straight back into that variable is what was meant.
+    let back = !l.out[i].is_empty() && l.out[i].all({ x => b.nodes[b.wires[x].to].symbol == from.symbol && b.nodes[b.wires[x].to].op == "set" })
+    if !back {
+        report(mut out,b,i,n.pins[first].id,"warning","known-combine-in-place","Each time this node runs, it also adds the objects of list B to \"${symbol_name(from.symbol)}\". Fix: Set \"Combine to First List\" to off.")
+        beside(mut out,b,[b.wires[w].from])
+    }
+}
+
+/// Trait nodes that wait for the unit to die. A dead one has no unit to wait for, and that's a Lua error.
+priv fn quirks_of_traits(b: Brain, l: Links, i: u64, mut out: Vec<Issue>) {
+    let n = b.nodes[i]
+    let name = match n.game {
+        "Apply Trait Set To Player" => "Apply Immediately"
+        "Remove Trait Set From Player" | "Remove Trait Set From Unit" | "Remove All Trait Sets" | "Remove All Trait Sets From Unit" => "Remove Immediately"
+        _ => ""
+    }
+    if !(n.game is "Apply Trait Set Until Death" | "Apply Trait Set To Unit Until Death") && !(name != "" && is_off(n,name)) { return }
+    let up = above(b,l,i)
+    let in_loop = up.any({ x => is_loop(b.nodes[x.0]) && !after_loop(b,x.0,x.1) })
+    if !l.out[i].any({ w => b.wires[w].ty == "exec" }) && !in_loop { return }
+    if is_alive(b,l,i,up) { return }
+    report(mut out,b,i,"","warning","known-trait-until-death-halts","If the player is dead, the script stops here.${if in_loop { " The loop stops too." } else { "" }} Fix: ${if name == "" { "" } else { "Set \"$name\" to on, or " }}${if name == "" { "Test" } else { "test" }} Get Is Dead with a Branch first.")
+}
+
+/// Something on the string already settles that the player is alive.
+priv fn is_alive(b: Brain, l: Links, node: u64, up: Vec<(u64, u64)>) -> bool {
+    let waited = false
+    for (a,_) in up {
+        let n = b.nodes[a]
+        if n.game.starts_with("Wait") { waited = true }
+        if n.game == "Branch" && sources_of(b,l,a).any({ s => b.nodes[s].game is "Get Is Dead" | "Get Is Valid Object" }) { return true }
+        if n.kind == "event" && n.game == "On Player Spawned" && !waited { return sources_of(b,l,node).contains(a) }
+    }
+    sources_of(b,l,node).any({ s => b.nodes[s].game.contains("Living") || b.nodes[s].game.contains("Alive") })
+}

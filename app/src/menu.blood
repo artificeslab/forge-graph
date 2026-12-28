@@ -1,0 +1,106 @@
+namespace scope
+
+//! The right-click menu: what can be done to the thing under the pointer, most used first.
+
+priv fn palette() -> Vec<(str, str)> { [(name.clone(),hex_text(ink_color(name))) for name in COLORS] }
+
+priv fn menu_html(a: App) -> str {
+    if a.menu.kind == "" { return "" }
+    let h = ""
+    let some = a.sel.len() > 1
+    let nodes = a.chosen().len()
+    match a.menu.kind {
+        "canvas" => {
+            h.push(kit.item("add-here","plus","Add node","Tab"))
+            h.push(kit.item("paste","clipboard-text","Paste","Ctrl V"))
+            h.push(kit.item("comment-here","chat-circle","Comment","C"))
+            h.push(kit.rule())
+            h.push(kit.item("tool:frame","frame-corners","Draw frame","F"))
+            h.push(kit.item("tool:pen","pen-nib","Draw","P"))
+            h.push(kit.rule())
+            h.push(kit.item("all","selection-plus","Select all","Ctrl A"))
+            h.push(kit.item("tidy","tree-structure","Tidy","L"))
+            h.push(kit.item("fit","corners-out","Fit","1"))
+        }
+        "node" => {
+            h.push(kit.item("trace:path","path",if some { "Trace selection" } else { "Trace path" },"E"))
+            h.push(kit.item("ask","sparkle","Ask a model",""))
+            h.push(kit.item("comment-here","chat-circle","Comment","C"))
+            h.push(kit.rule())
+            h.push(kit.item("copy","copy","Copy","Ctrl C"))
+            h.push(kit.item("dup","stack","Duplicate","Ctrl D"))
+            if nodes == 1 { h.push(kit.item("note","note","Edit note","N")) }
+            h.push(kit.rule())
+            if nodes > 1 {
+                h.push(kit.item("auto","plugs-connected","Connect","K"))
+                h.push(kit.item("tidy","tree-structure","Tidy","L"))
+                h.push(kit.item("group","bounding-box","Group","Ctrl G"))
+            }
+            h.push(kit.item("frame","frame-corners","Frame","F"))
+            h.push(kit.rule())
+            h.push(kit.item("del","trash","Delete","Del"))
+        }
+        "wire" => {
+            h.push(kit.item("tie-here","dot-outline","Add tie","Double click"))
+            h.push(kit.item("trace:path","path","Trace path","E"))
+            h.push(kit.item("del","scissors","Disconnect","Del"))
+        }
+        "tie" => {
+            h.push(kit.item("turn","arrow-clockwise","Turn","R"))
+            h.push(kit.item("widen","plus","Spread wires","]"))
+            h.push(kit.item("narrow","minus","Gather wires","["))
+            h.push(kit.rule())
+            h.push(kit.item("del","trash","Remove tie","Del"))
+        }
+        "group" => {
+            h.push(kit.item("toggle-group","caret-down","Open or fold","Double click"))
+            h.push(kit.item("rename","pencil-simple","Rename",""))
+            h.push(kit.item("ungroup","bounding-box","Ungroup","Ctrl Shift G"))
+            h.push(kit.rule())
+            h.push(kit.swatches("color",palette(),""))
+            h.push(kit.rule())
+            h.push(kit.item("del","trash","Delete","Del"))
+        }
+        "frame" => {
+            h.push(kit.item("rename","pencil-simple","Rename",""))
+            h.push(kit.rule())
+            h.push(kit.swatches("color",palette(),""))
+            h.push(kit.rule())
+            h.push(kit.item("del","trash","Delete","Del"))
+        }
+        "mark" => {
+            h.push(kit.swatches("color",palette(),""))
+            h.push(kit.rule())
+            h.push(kit.item("dup","stack","Duplicate","Ctrl D"))
+            h.push(kit.item("del","trash","Delete","Del"))
+        }
+        "comment" => {
+            h.push(kit.item("resolve","check","Resolve",""))
+            h.push(kit.item("del","trash","Delete","Del"))
+        }
+        "names-view" => h.push(names_menu(a))
+        "name" => h.push(name_menu(a))
+        "brain-row" => h.push(kit.item("rename-brain:${a.menu.key}","text-t","Rename","Double click"))
+        "brain" => {
+            for i in 0..a.project.brains.len() {
+                let b = a.project.brains[i]
+                h.push(kit.row("brain:$i",brain_name(a.project,i),kit.Row { glyph:"brain", detail:b.asset.clone(), count:"${b.nodes.len()}", on:i == a.at }))
+            }
+        }
+        "file" => {
+            h.push(kit.item("open","folder-open","Open file","Ctrl O"))
+            h.push(kit.item("dialog:waypoint","globe-hemisphere-west","From Waypoint",""))
+            h.push(kit.item("save","download-simple","Save file","Ctrl S"))
+            h.push(kit.rule())
+            let been = recent_html(a)
+            if been != "" { h.push("$been${kit.rule()}") }
+            h.push(kit.item("dialog:settings","gear","Settings",""))
+            h.push(kit.item("dialog:keys","keyboard","Shortcuts","?"))
+        }
+        _ => {}
+    }
+    let tall = if a.menu.kind == "brain" { 420.0 } else { 370.0 }
+    let x = std.num.clamp(a.menu.x,8.0,std.num.max(a.w-268.0,8.0)).to_i64()
+    let y = std.num.clamp(a.menu.y,8.0,std.num.max(a.h-tall,8.0)).to_i64()
+    "<div class='panel pop menu' role='menu' style='left:${x}px;top:${y}px'>$h</div>"
+}

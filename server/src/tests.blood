@@ -1,0 +1,115 @@
+namespace server
+
+priv fn put(key: str, value: str) -> scope.Change { scope.Change { brain:"b", key:key.clone(), value:value.clone() } }
+
+priv fn someone(id: str, name: str) -> scope.Peer { scope.Peer { id:id.clone(), who:"browser-$name", name:name.clone() } }
+
+priv fn hall_in(root: str) -> Hall { Hall { root:root.clone(), most:1000000 } }
+
+priv fn sample_room(mut h: Hall) -> str needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    make_room(mut h,std.compress.gzip.compress(std.bytes.of_str(r#"{"graphs":[]}"#)),About { name:"Test" })?
+}
+
+test "a project keeps the last change to each thing, on disk too, and gives each person the others'" {
+    provide { std.sys.Host, http.SseHub.None } {
+        let root = "${std.sys.temp_dir()}/forge-graph-test-${token()}"
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let h = hall_in(root)
+        let id = sample_room(mut h)?
+        assert is_room(id)
+        assert find_room(mut h,"../../../etc/pwd",1).is_none()
+        let .Some(at) = find_room(mut h,id,1) else { fail std.Malformed { at:0 } }
+        let _ = exchange(mut h,at,"ann",0,[put("n:1","old"),put("n:2","x")])?
+        assert exchange(mut h,at,"ann",0,[put("n:1","new")])?.changes.is_empty()
+        let theirs = exchange(mut h,at,"bo",0,[])?
+        assert theirs.changes.len() == 2
+        assert theirs.changes[0].value == "new"
+        assert exchange(mut h,at,"bo",theirs.rev,[])?.changes.is_empty()
+        let _ = exchange(mut h,at,"model",0,[put("n:3","fix")])?
+        assert exchange(mut h,at,"bo",theirs.rev,[])?.model.len() == 1
+        // Someone else opens it after the server has started again, and after a line was cut short.
+        let log = "${folder(root,id)}/log"
+        std.sys.Fs.write(log,std.bytes.of_str("${std.sys.Fs.read_text(log)?}{\"brain\":\"b\",\"ke"))?
+        let later = hall_in(root)
+        let .Some(there) = find_room(mut later,id,1) else { fail std.Malformed { at:1 } }
+        let all = exchange(mut later,there,"cy",0,[])?
+        assert all.changes.len() == 3
+        assert all.rev == h.rooms[at].rev
+        assert later.rooms[there].about.name == "Test"
+    }
+}
+
+test "people are remembered after they leave, by their browser and not their name" {
+    provide { std.sys.Host, http.SseHub.None } {
+        let root = "${std.sys.temp_dir()}/forge-graph-test-${token()}"
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let h = hall_in(root)
+        let id = sample_room(mut h)?
+        let at = find_room(mut h,id,1) ?? 9
+        assert meet(mut h,at,someone("p1","Ann"),1000).is_empty()
+        assert meet(mut h,at,someone("p2","Bo"),1500).len() == 1
+        let seen = meet(mut h,at,scope.Peer { id:"p3" },1600)
+        assert seen.len() == 2
+        assert seen.all({ p => p.who == "" })
+        part(mut h,at,"p1",1700)
+        assert meet(mut h,at,scope.Peer { id:"p3" },1800).len() == 1
+        // Bo comes back with another name, much later: still one person, and nobody is here now.
+        tidy(mut h,900000)
+        assert h.rooms.is_empty()
+        let again = find_room(mut h,id,900001) ?? 9
+        let renamed = someone("p4","Bo")
+        renamed.name = "Bobby"
+        assert meet(mut h,again,renamed,900002).is_empty()
+        assert [p.name.clone() for p in people_of(h.rooms[again])] == ["Bobby","Ann"]
+    }
+}
+
+test "a long log is written anew once nobody is there, with the same in it" {
+    provide { std.sys.Host, http.SseHub.None } {
+        let root = "${std.sys.temp_dir()}/forge-graph-test-${token()}"
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let h = hall_in(root)
+        let id = sample_room(mut h)?
+        let at = find_room(mut h,id,1) ?? 9
+        for i in 0..80 { let _ = exchange(mut h,at,"ann",0,[put("n:1","$i")])? }
+        let rev = h.rooms[at].rev
+        tidy(mut h,1000000)
+        let (entries,lines) = read_log(folder(root,id))?
+        assert lines == 1
+        assert entries[0].value == "79"
+        assert entries[0].rev == rev
+        // A full server makes no more.
+        h.most = 10
+        assert sample_room(mut h)? == ""
+    }
+}
+
+test "MCP answers a model, alone in a project or over all of them" {
+    provide { std.sys.Host, http.SseHub.None } {
+        let root = "${std.sys.temp_dir()}/forge-graph-test-${token()}"
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let h = hall_in(root)
+        let id = sample_room(mut h)?
+        let hall = std.sync.Shared.new_mutex(move h)
+        defer std.sync.Shared.release_mutex(move hall)
+        let conf = Conf { root:root.clone(), site:"nowhere" }
+        assert mcp(hall,conf,"",id,r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#) == ""
+        assert mcp(hall,conf,"",id,r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#).contains("2025-06-18")
+        let tools = std.json.Value.parse(mcp(hall,conf,"",id,r#"{"jsonrpc":"2.0","id":"a","method":"tools/list"}"#))?
+        assert read(tools,"id") == "a"
+        assert ((tools.get("result")?).get("tools")?).len() == 7
+        let all = std.json.Value.parse(mcp(hall,conf,"","",r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#))?
+        let list = (all.get("result")?).get("tools")?
+        assert list.len() == 8
+        // Each of them but the one that makes a project says which.
+        for i in 1..8 { assert (((list.at(i)?).get("inputSchema")?).get("properties")?).get_view("project").is_some() }
+        assert mcp(hall,conf,"","aaaaaaaaaaaaaaaa",r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#).contains("gone")
+        assert std.json.Value.parse(functions())?.len() == 7
+    }
+}
+
+test "a project is found in its link" {
+    assert id_in("https://forge.example/p/abcdefghjkmnpqrs#n1") == "abcdefghjkmnpqrs"
+    assert id_in(" abcdefghjkmnpqrs ") == "abcdefghjkmnpqrs"
+    assert id_in("https://forge.example/p/ABC") == ""
+}

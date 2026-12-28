@@ -1,0 +1,387 @@
+namespace scope
+
+//! `step`: one event in, the next state out.
+
+pub fn step(mut a: App, c: Catalog, e: Event) {
+    if e.now > 0 { a.now = e.now }
+    if e.t == "size" { a.w = e.x; a.h = e.y; a.motion.calm = e.b == 1; a.stale = true; if a.host == "" { a.host = e.v.clone() }; return }
+    if a.project.brains.is_empty() && !(e.t is "cmd" | "paste" | "in" | "quiet" | "fail" | "key") { return }
+    // A coast ends when anything else is done.
+    if e.t is "down" | "key" | "cmd" { a.motion.zoom = Drift {} }
+    match e.t {
+        "down" => press(mut a,e)
+        "move" => moved(mut a,e)
+        "up" => release(mut a,e)
+        "leave" => { a.hot = ""; a.hot_pin = "" }
+        "cancel" => cancel_drag(mut a)
+        "wheel" => {
+            if a.edit.kind is "value" | "choice" { finish_edit(mut a) }
+            wheel(mut a,e)
+        }
+        "key" => press_key(mut a,c,e)
+        "keyup" => { if e.k == " " { let tapped = a.space && e.v == "tap"; a.space = false; if tapped { open_finder(mut a,a.mx,a.my) } } }
+        "in" => typed_in(mut a,c,e)
+        "cmd" => { a.toast = ""; if e.k.starts_with("list-menu:") { row_menu(mut a,tail(e.k),e.x,e.y) } else { run(mut a,c,e.k,e.v) } }
+        "carry" => carried(mut a,c,e)
+        "grip" => { a.side.wide = std.num.clamp(e.x-68.0,240.0,std.num.min(640.0,a.w*0.6)); a.stale = true }
+        "paste" => {
+            if on_waypoint(e.v) { from_waypoint(mut a,e.v); say(mut a,"Loading…") }
+            else if !a.project.brains.is_empty() { paste_text(mut a,c,e.v,a.gx(a.mx).to_i64(),a.gy(a.my).to_i64()) }
+        }
+        "newer" => {
+            if a.source != e.v { return }
+            // Nothing of theirs is lost by taking it, or they're told and choose.
+            if a.undo.is_empty() && a.room == "" { from_waypoint(mut a,e.v) } else { say(mut a,"A newer version is out. Load the link again to get it.") }
+        }
+        "fail" => { a.busy = ""; say(mut a,e.v) }
+        "entered" => { enter(mut a,e.v); if a.to_ask != "" { a.to_ask = ""; ask_here(mut a) } }
+        "beat" => { take_waiting(mut a,c); beat(mut a) }
+        "heard" => heard(mut a,c,e.v)
+        "told" => told(mut a,c,e.v)
+        "lost" => { a.flying = false; a.beaten = a.now+2000; ask(mut a,"beat","\"after\":2000") }
+        "quiet" => { a.toast = ""; a.stale = true }
+        _ => {}
+    }
+}
+
+priv fn step_list(mut a: App, by: i64, count: u64) {
+    if count == 0 { return }
+    let at = std.num.min(a.finder.at,count-1).to_i64()+by
+    a.finder.at = if at < 0 { count-1 } else if at >= count.to_i64() { 0 } else { at.to_u64() }
+}
+
+/// A key pressed in a field: `e.v` names the field.
+priv fn field_key(mut a: App, c: Catalog, e: Event) {
+    a.stale = true
+    if e.k == "Escape" {
+        if a.dialog != "" { a.dialog = "" } else if a.finder.open { a.finder = Finder {} } else { a.edit = Editor {} }
+        return
+    }
+    match e.v {
+        "finder" => {
+            if e.k == "ArrowDown" { let n = search_nodes(a,c).len(); step_list(mut a,1,n) }
+            else if e.k == "ArrowUp" { let n = search_nodes(a,c).len(); step_list(mut a,-1,n) }
+            else if e.k == "Enter" { let at = a.finder.at; take_found(mut a,c,at) }
+        }
+        "choice" => {
+            if e.k == "Enter" {
+                let id = a.edit.key[2..a.edit.key.len()].clone()
+                let .Some(i) = a.project.brains[a.at].find(id) else { return }
+                let .Some(j) = a.project.brains[a.at].nodes[i].pin(a.edit.pin,true) else { return }
+                if choices_for(a,c,a.project.brains[a.at].nodes[i].pins[j]).get_cloned(0) is .Some(v) { run(mut a,c,"choose:$v","") }
+            }
+        }
+        "edit" => {
+            let many = a.edit.kind == "note" || a.edit.kind == "mark"
+            if e.k is "ArrowDown" | "ArrowUp" {
+                if !names_open(a) { return }
+                let n = std.num.min(names_for(a,tail(a.edit.key),looked_for(a)).len(),NAMES)+1
+                a.edit.at = (a.edit.at+(if e.k == "ArrowDown" { 1 } else { n-1 }))%n
+            }
+            else if e.k == "Enter" && a.edit.at > 0 { let k = a.edit.at-1; pick_name(mut a,k) }
+            else if e.k == "Enter" && (!many || e.ctrl) { finish_edit(mut a) }
+            else if e.k == "Tab" && a.edit.kind == "value" { next_value(mut a,e.shift) }
+        }
+        "search" => { if e.k == "Enter" { next_match(mut a,e.shift) } }
+        "me" => { if e.k == "Enter" { if a.dialog == "share" && a.room == "" { run(mut a,c,"share","") } else { a.dialog = "" } } }
+        _ => {}
+    }
+}
+
+/// Tab goes on to the node's next value.
+priv fn next_value(mut a: App, back: bool) {
+    let key = a.edit.key.clone()
+    let pin = a.edit.pin.clone()
+    finish_edit(mut a)
+    let .Some(i) = a.project.brains[a.at].find(key[2..key.len()].clone()) else { return }
+    let n = a.project.brains[a.at].nodes[i].clone()
+    let open = [j for j in 0..n.pins.len() if value_rect(n,j).is_some() && n.pins[j].editor != "Boolean"]
+    let .Some(at) = open.find_index({ j => n.pins[j].id == pin }) else { return }
+    let next = if back { (at+open.len()-1)%open.len() } else { (at+1)%open.len() }
+    let q = n.pins[open[next]].clone()
+    a.edit = editor_of(q,key)
+}
+
+priv fn press_key(mut a: App, c: Catalog, e: Event) {
+    if e.v != "" { field_key(mut a,c,e); return }
+    let k = std.text.lower(e.k)
+    if e.ctrl {
+        let name = match k { "a" => "all", "z" => if e.shift { "redo" } else { "undo" }, "y" => "redo", "d" => "dup", "g" => if e.shift { "ungroup" } else { "group" }, "s" => "save", "o" => "open", "f" => "find", "b" => "sidebar", _ => "" }
+        if name != "" { run(mut a,c,name,"") }
+        return
+    }
+    if k == " " { a.space = true; return }
+    if k == "escape" { escape(mut a); return }
+    if k is "arrowleft" | "arrowright" | "arrowup" | "arrowdown" { nudge(mut a,k,if e.shift { GRID*4 } else { GRID }); return }
+    if e.shift && k == "t" { run(mut a,c,"tool:text",""); return }
+    if a.sel.any({ s => s.starts_with("t:") }) && k is "r" | "[" | "]" { run(mut a,c,match k { "r" => if e.shift { "turn-back" } else { "turn" }, "[" => "narrow", _ => "widen" },""); return }
+    let name = match k {
+        "delete" | "backspace" => "del", "tab" => "add-here-mouse", "v" => "tool:select", "h" => "tool:hand", "x" => "tool:cut", "t" => "tool:tie", "c" => "comment-key"
+        "p" => "tool:pen", "m" => "tool:highlight", "a" => "tool:arrow", "b" => "tool:box", "o" => "tool:ellipse", "r" => "tool:erase"
+        "f" => if a.sel.is_empty() { "tool:frame" } else { "frame" }
+        "1" => "fit", "2" => "fit-sel", "0" => "zoom-100", "+" | "=" => "zoom-in", "-" => "zoom-out"
+        "e" => "trace:path", "k" => "auto", "l" => "tidy", "n" => "note", "f8" => if e.shift { "problem-back" } else { "problem" }, "?" => "dialog:keys", _ => ""
+    }
+    if name != "" { run(mut a,c,name,"") }
+}
+
+priv fn escape(mut a: App) {
+    a.stale = true
+    if a.drag.kind != "" { cancel_drag(mut a) }
+    else if a.menu.kind != "" { a.menu = Menu {} }
+    else if a.dialog != "" { a.dialog = "" }
+    else if a.finder.open { a.finder = Finder {} }
+    else if a.edit.kind != "" { a.edit = Editor {} }
+    else if a.tool != "select" { a.tool = "select" }
+    else if a.trace != "" { a.trace = "" }
+    else { a.sel.clear() }
+}
+
+priv fn nudge(mut a: App, k: str, by: i64) {
+    if a.sel.is_empty() { return }
+    hold(mut a)
+    let dx: i64 = match k { "arrowleft" => -by, "arrowright" => by, _ => 0 }
+    let dy: i64 = match k { "arrowup" => -by, "arrowdown" => by, _ => 0 }
+    a.drag = Drag { kind:"move" }
+    let _ = move_selection(mut a,dx.to_f64(),dy.to_f64(),true)
+    a.drag = Drag {}
+    commit_drag(mut a,"Move")
+}
+
+/// Text changing in a field.
+priv fn typed_in(mut a: App, c: Catalog, e: Event) {
+    match e.k {
+        "finder" => { a.finder.query = e.v.clone(); a.finder.at = 0; a.stale = true }
+        "find" => { a.find = e.v.clone(); a.stale = true }
+        "search" => { a.side.query = e.v.clone(); a.stale = true }
+        "choice" => { a.edit.text = e.v.clone(); a.stale = true }
+        "edit" => { a.edit.text = e.v.clone(); a.edit.at = 0; if a.edit.kind == "mark" || names_open(a) { a.stale = true } }
+        "brush:color" | "style:color" => { a.stale = true; set_style(mut a,e.k == "style:color","color:${e.v}") }
+        // A pasted link needs no button.
+        "link" => { if on_waypoint(e.v) && a.busy == "" { from_waypoint(mut a,e.v) } }
+        "colors" => { a.colors = if e.v == "halo" { "halo" } else { "plain" }; a.stale = true }
+        "question" => a.question = e.v.clone()
+        "reply" => { a.reply = e.v.clone(); a.stale = true }
+        "far" => {
+            a.far_at = std.num.clamp((try std.num.parse_f64(e.v)).ok() ?? 50.0,10.0,100.0)/100.0
+            a.stale = true
+            ask(mut a,"remember","\"far\":${percent(a.far_at)}")
+        }
+        "who" => { a.me.who = e.v.clone(); a.me.color = INKS[(std.hash.xxh64(e.v,0)%6)].clone() }
+        "model" => { a.model = true; a.stale = true }
+        "visited" => { a.visited = std.json.decode<Vec<Visit>>(e.v) ?? []; a.stale = true }
+        "me" => { a.me.name = if e.v.len() > 40 { a.me.name.clone() } else { e.v.clone() }; ask(mut a,"remember","\"name\":${std.json.encode(a.me.name)}") }
+        _ => {}
+    }
+}
+
+/// A whole Waypoint link: it has the 36 letters of an id in it.
+priv fn on_waypoint(text: str) -> bool {
+    let link = std.text.lower(text.trim())
+    link.starts_with("https://") && link.contains("halowaypoint.com/") && link.len() < 400 && link.replace("?","/").split("/").any({ b => b.len() == 36 && b.split("-").len() == 5 })
+}
+
+priv fn from_waypoint(mut a: App, link: str) {
+    a.busy = "Loading…"
+    a.stale = true
+    a.source = link.trim()
+    ask(mut a,"waypoint","\"link\":${std.json.encode(a.source)}")
+}
+
+priv fn tail(k: str) -> str {
+    let .Some(i) = (try k.find(":")).ok() else { return "" }
+    k[i+1..k.len()].clone()
+}
+
+/// A command, by name. The toolbar, the menus and the keys all come here.
+pub fn run(mut a: App, c: Catalog, k: str, v: str) {
+    let word = k.split(":").get_cloned(0) ?? ""
+    let rest = tail(k)
+    a.stale = true
+    let menu = a.menu.kind.clone()
+    if word != "menu" { a.menu = Menu {} }
+    if a.edit.kind != "" && !(word is "choose" | "name-pick" | "shelf" | "post" | "close" | "brush" | "style") { finish_edit(mut a) }
+    match word {
+        "menu" => { a.menu = if menu == rest { Menu {} } else { Menu { kind:rest.clone(), x:if rest == "brain" { 60.0 } else { 12.0 }, y:62.0 } }; return }
+        "dialog" => { a.dialog = rest.clone(); return }
+        "ask" => { a.dialog = "ask"; return }
+        "colors" => { a.colors = if rest == "halo" { "halo" } else { "plain" }; ask(mut a,"remember","\"colors\":\"${a.colors}\""); return }
+        "close" => { a.dialog = ""; a.edit = Editor {}; return }
+        "open" => { ask(mut a,"open",""); return }
+        "example" => { ask(mut a,"example",""); return }
+        "join" => { ask(mut a,"join","\"room\":${std.json.encode(rest)}"); return }
+        "waypoint" => {
+            if v.trim() != "" && a.busy == "" { from_waypoint(mut a,v) }
+            return
+        }
+        _ => {}
+    }
+    if a.project.brains.is_empty() { return }
+    match word {
+        "tool" => { a.tool = if a.tool == rest { "select" } else { rest.clone() }; a.finder = Finder {} }
+        "brush" | "style" => set_style(mut a,word == "style",rest)
+        "color" => recolor(mut a,rest)
+        "undo" => undo(mut a,c)
+        "redo" => redo(mut a,c)
+        "panel" => { turn_to(mut a,rest); if a.panel == "search" { ask(mut a,"focus","\"field\":\"search\"") } }
+        "sidebar" => turn_to(mut a,"")
+        "find" => { if a.panel != "search" { turn_to(mut a,"search") }; ask(mut a,"focus","\"field\":\"search\"") }
+        "side-set" => set_side(mut a,rest.split(":").get_cloned(0) ?? "",tail(rest))
+        "fold" => fold(mut a,rest)
+        "spot" => show_thing(mut a,std.num.parse_u64(rest.split(":").get_cloned(0) ?? "") ?? 0,tail(rest))
+        "place" => { let (x,y) = (a.gx(side_room(a)+(a.w-side_room(a))*0.4),a.gy(a.h*0.4)); place_name(mut a,c,rest.split(":").get_cloned(0) ?? "",tail(rest),x,y) }
+        "rename-name" => a.edit = Editor { kind:"name", key:rest.clone(), text:name_of(a,rest) }
+        "rename-brain" => { let name = [b.name.clone() for b in a.project.brains if b.id == rest].get_cloned(0) ?? ""; a.edit = Editor { kind:"brain", key:rest.clone(), text:name } }
+        "scope" => edit_name(mut a,tail(rest),"scope",rest.split(":").get_cloned(0) ?? "")
+        "drop-name" => drop_name(mut a,rest)
+        "start" => edit_start(mut a,rest)
+        "brain" => go_to_brain(mut a,std.num.parse_u64(rest) ?? 0)
+        "go" => {
+            let g = std.num.parse_u64(rest.split(":").get_cloned(0) ?? "") ?? 0
+            let id = tail(rest)
+            a.dialog = ""
+            go_to_brain(mut a,g)
+            if id != "" { go_to_node(mut a,id) }
+        }
+        "fix" => { let bits = rest.split(":"); if bits.len() == 3 { fix_one(mut a,c,std.num.parse_u64(bits[0]) ?? 0,std.num.parse_u64(bits[1]) ?? 0,bits[2]) } }
+        "fix-all" => fix_kind(mut a,c,rest)
+        // One copy of repeated logic, all of it.
+        "block" => {
+            let g = std.num.parse_u64(rest.split(":").get_cloned(0) ?? "") ?? 0
+            let id = tail(rest)
+            go_to_brain(mut a,g)
+            let keys = Vec.new<str>()
+            for b in a.project.brains { for x in b.issues { for c in x.blocks { if c[0] == id && keys.is_empty() { keys = ["n:$n" for n in c if a.project.brains[a.at].find(n).is_some()] } } } }
+            if keys.is_empty() { return }
+            a.sel = keys.clone()
+            fit(mut a,keys,1.0)
+        }
+        // A link to one node: its id, or an address like B1:N4.
+        "at" => { if spot(a.project,rest) is .Some((g,n)) { let id = a.project.brains[g].nodes[n].id.clone(); go_to_brain(mut a,g); go_to_node(mut a,id) } }
+        "talk" => {
+            go_to_brain(mut a,std.num.parse_u64(rest.split(":").get_cloned(0) ?? "") ?? 0)
+            show_comment(mut a,tail(rest))
+        }
+        "problem" => next_problem(mut a,1)
+        "problem-back" => next_problem(mut a,-1)
+        "trace" => { a.trace = if a.trace == rest { "" } else { rest.clone() } }
+        "all" => { a.sel = [ "n:${n.id}" for n in a.project.brains[a.at].nodes ]; for m in a.project.brains[a.at].marks { a.sel.push("m:${m.id}") }; for f in a.project.brains[a.at].frames { a.sel.push("f:${f.id}") } }
+        "deselect" => a.sel.clear()
+        "fit" => fit(mut a,[],1.0)
+        "fit-sel" => { let keys = a.sel.clone(); fit(mut a,keys,1.0) }
+        "zoom-in" => { let (x,y) = (a.w/2.0,a.h/2.0); zoom_by(mut a,x,y,0.3,false) }
+        "zoom-out" => { let (x,y) = (a.w/2.0,a.h/2.0); zoom_by(mut a,x,y,-0.3,false) }
+        "zoom-100" => { let z = a.camera().z; zoom_at(mut a,a.w/2.0,a.h/2.0,1.0/z) }
+        "del" => delete_selection(mut a)
+        "dup" => duplicate(mut a,c)
+        "copy" | "cut" => {
+            let text = copy_text(a)
+            if text == "" { return }
+            a.clip = text.clone()
+            ask(mut a,"copy","\"text\":${std.json.encode(text)}")
+            if word == "cut" { delete_selection(mut a) }
+        }
+        "paste" => { let text = a.clip.clone(); if text == "" { say(mut a,"Press Ctrl V to paste from elsewhere") } else { paste_text(mut a,c,text,a.finder.x.to_i64(),a.finder.y.to_i64()) } }
+        "frame" => frame_selection(mut a)
+        "group" => group_selection(mut a)
+        "ungroup" => ungroup(mut a)
+        "toggle-group" => { let id = a.sel.get_cloned(0) ?? "g:"; toggle_group(mut a,id[2..id.len()].clone()) }
+        "tidy" => tidy_selection(mut a)
+        "turn" => shape_ties(mut a,45,0.0)
+        "turn-back" => shape_ties(mut a,-45,0.0)
+        "widen" => shape_ties(mut a,0,1.0)
+        "narrow" => shape_ties(mut a,0,-1.0)
+        "auto" => auto_connect(mut a)
+        "rename" => rename(mut a)
+        "note" => {
+            let picked = a.chosen()
+            if picked.len() == 1 { a.edit = Editor { kind:"note", key:"n:${a.project.brains[a.at].nodes[picked[0]].id}", text:a.project.brains[a.at].nodes[picked[0]].note.clone() } }
+        }
+        "tie-here" => {
+            let key = a.sel.get_cloned(0) ?? ""
+            if a.project.brains[a.at].wires.find_index({ w => "w:${w.key()}" == key }) is .Some(i) {
+                let b = a.project.brains[a.at]
+                let (_,dx,dy) = nearest(curves(b,look_at(b),i),a.finder.x,a.finder.y)
+                add_tie(mut a,[i],a.finder.x,a.finder.y,eighth(dx,dy))
+            }
+        }
+        "comment-here" | "comment-key" => {
+            let key = a.sel.get_cloned(0) ?? ""
+            if word == "comment-key" && !key.starts_with("n:") { a.tool = "comment"; return }
+            a.edit = Editor { kind:"comment", key:if key.starts_with("n:") { key.clone() } else { "" } }
+        }
+        "post" => post_comment(mut a,v)
+        "resolve" => { let id = a.sel.get_cloned(0) ?? "c:"; resolve_comment(mut a,id[2..id.len()].clone()) }
+        "add-here" => a.finder = Finder { open:true, x:a.finder.x, y:a.finder.y }
+        "add-here-mouse" => open_finder(mut a,a.mx,a.my)
+        "add-mid" => open_finder(mut a,a.w/2.0-100.0,a.h/2.0-60.0)
+        "pick" => take_found(mut a,c,std.num.parse_u64(rest) ?? 0)
+        "family" => { a.finder.query = rest.clone(); a.finder.at = 0; ask(mut a,"focus","\"field\":\"finder\"") }
+        "value" => {
+            let picked = a.chosen()
+            if picked.len() != 1 { return }
+            let n = a.project.brains[a.at].nodes[picked[0]].clone()
+            let .Some(j) = n.pin(rest,true) else { return }
+            if n.pins[j].editor == "Boolean" { set_value(mut a,n.id,rest,flipped(n.pins[j])); return }
+            if a.camera().z < 0.6 { reveal(mut a,"n:${n.id}") }
+            a.edit = editor_of(n.pins[j],"n:${n.id}")
+        }
+        "name-pick" => pick_name(mut a,std.num.parse_u64(rest) ?? 0)
+        "shelf" => a.edit.shelf = rest.clone()
+        "choose" => {
+            let e = std.mem.replace(mut a.edit,Editor {})
+            if e.key.len() > 2 { set_value(mut a,e.key[2..e.key.len()].clone(),e.pin,rest) }
+        }
+        "reach" => a.reach = rest.clone()
+        "wiki" => ask(mut a,"visit","\"url\":${std.json.encode(rest)}")
+        "save" => ask(mut a,"save","\"name\":${std.json.encode(if a.project.name == "" { "graph" } else { a.project.name.clone() })},\"text\":${std.json.encode(save(a.project))}")
+        "copy-case" => { ask(mut a,"copy","\"text\":${std.json.encode(prompt(a))}"); say(mut a,"Copied") }
+        "copy-link" => { ask(mut a,"copy","\"text\":${std.json.encode(room_link(a))}"); say(mut a,"Copied") }
+        "copy-connect" => { ask(mut a,"copy","\"text\":${std.json.encode(connect_line(a))}"); say(mut a,"Copied") }
+        "ask-model" => { if a.room != "" { ask_here(mut a) } else if a.question.trim() != "" { a.to_ask = "new"; a.busy = "Sharing…"; ask(mut a,"create","\"doc\":${save(a.project)}") } }
+        "ask-thread" => { if a.room != "" && a.sel.len() == 1 && a.sel[0].starts_with("c:") { a.to_ask = a.sel[0][2..a.sel[0].len()].clone(); a.behind = true; say(mut a,"Asked the model") } }
+        "share" | "connect-model" => { a.busy = "Sharing…"; ask(mut a,"create","\"doc\":${save(a.project)}") }
+        "leave" => { leave(mut a) }
+        _ => {}
+    }
+}
+
+priv fn rename(mut a: App) {
+    let key = a.sel.get_cloned(0) ?? ""
+    let b = a.project.brains[a.at]
+    let next = Editor {}
+    for f in b.frames { if "f:${f.id}" == key { next = Editor { kind:"frame", key:key.clone(), text:f.title.clone() } } }
+    for g in b.groups { if "g:${g.id}" == key { next = Editor { kind:"group", key:key.clone(), text:g.name.clone() } } }
+    a.edit = move next
+}
+
+/// Open the group a node is folded into, pick the node and bring it to the middle.
+priv fn go_to_node(mut a: App, id: str) {
+    for g in a.project.brains[a.at].groups.clone() { if g.collapsed && g.nodes.contains(id) { toggle_group(mut a,g.id) } }
+    if a.project.brains[a.at].find(id).is_none() { return }
+    a.sel = ["n:$id"]
+    reveal(mut a,"n:$id")
+}
+
+priv fn show_comment(mut a: App, id: str) {
+    let b = a.project.brains[a.at]
+    let .Some(i) = b.comments.find_index({ c => c.id == id }) else { return }
+    let .Some((x,y)) = comment_spot(b,look_at(b),b.comments[i]) else { return }
+    let z = std.num.max(a.camera().z,0.6)
+    a.sel = ["c:$id"]
+    a.cameras[a.at] = Camera { x:x-a.w/2.0/z, y:y-a.h/2.0/z, z }
+}
+
+/// Step through the brain's problems, worst first.
+priv fn next_problem(mut a: App, by: i64) {
+    let b = a.project.brains[a.at]
+    let order = Vec.new<str>()
+    for level in ["error","warning","info"] { for x in b.issues { if x.level == level && x.node != "" && !order.contains(x.node) { order.push(x.node.clone()) } } }
+    if order.is_empty() { say(mut a,"No problems found"); return }
+    let now = a.sel.get_cloned(0) ?? ""
+    let at = order.find_index({ id => "n:$id" == now })
+    let n = order.len().to_i64()
+    let next = if at is .Some(i) { ((i.to_i64()+by)%n+n)%n } else { 0 }
+    let id = order[next.to_u64()].clone()
+    go_to_node(mut a,id)
+}

@@ -1,0 +1,38 @@
+namespace viewer
+
+//! The calls the page makes into Blood, and the ones Blood makes back. The app is kept in this
+//! program's own memory, and the page holds the number it's under.
+
+pub extern service Browser {
+    fn show(ops: [f64], words: [u8], parts: [u8], acts: [u8], cursor: [u8]) = "show"
+    fn kept(one: [u8], two: [u8]) = "kept"
+}
+
+@export("start")
+pub fn start(seed: u32, state: [u8], catalog: [u8]) -> u64 { std.hot.box_new(scope.sit_down(seed.to_u64(),state,catalog)) }
+
+@export("step")
+pub fn step(desk: u64, events: [u8], file: [u8]) needs { Browser } {
+    let d = std.hot.box_take<scope.Desk>(desk)
+    let s = scope.advance(mut d,events,file)
+    std.hot.box_put(desk,move d)
+    Browser.show(s.ops,s.words,s.parts,s.acts,s.cursor)
+}
+
+/// Everything, to start again from.
+@export("pack")
+pub fn pack(desk: u64) needs { Browser } {
+    let d = std.hot.box_take<scope.Desk>(desk)
+    let state = scope.pack_up(d)
+    std.hot.box_put(desk,move d)
+    Browser.kept(state,[])
+}
+
+/// What the browser stores: where this person is, and the project if it has changed.
+@export("save")
+pub fn save(desk: u64) needs { Browser } {
+    let d = std.hot.box_take<scope.Desk>(desk)
+    let (place,project) = scope.keep(mut d)
+    std.hot.box_put(desk,move d)
+    Browser.kept(place,project)
+}

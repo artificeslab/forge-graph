@@ -1,0 +1,275 @@
+namespace server
+
+//! What each address gives. The quick things are answered at once, on the thread everyone
+//! shares; whatever reads a graph goes to a worker, which has a copy of this program do it.
+
+/// What the host set, and what came from it.
+pub struct Conf {
+    root: str
+    site: str
+    /// The public address, when it isn't the one people's browsers ask for.
+    url: str = ""
+    /// Asked of bots, when set.
+    key: str = ""
+    /// There is a model to ask, and how often in an hour it may be.
+    model: bool = false
+    asks: u64 = 60
+}
+
+pub struct Asset { name: str, kind: str, data: Vec<u8> }
+
+/// The page, ready to send.
+pub struct Site { index: str, version: str, files: Vec<Asset> }
+
+priv fn error(text: str) -> str { "{\"error\":${std.json.encode(text)}}" }
+priv fn read(v: std.json.Value, key: str) -> str { (v.get(key) ?? .Null).as_str() ?? "" }
+
+/// Milliseconds since 1970.
+priv fn clock() -> u64 needs { std.sys.Clock } { std.time.wall_ns().to_u64()/1000000 }
+
+priv fn json(status: u16, move text: str) -> http.Response {
+    http.Response.text(status,move text).with_content_type("application/json").with_header("Cache-Control","no-store").with_header("X-Content-Type-Options","nosniff")
+}
+
+/// A good answer, or an error one's status.
+priv fn plain(move text: str) -> http.Response { json(if text.starts_with("{\"error\"") { 422 } else { 200 },move text) }
+
+/// Where this is, as the one asking sees it. A proxy says how it was asked.
+priv fn base_of(req: http.Request, conf: Conf) -> str {
+    if conf.url != "" { return if conf.url.ends_with("/") { conf.url.clone() } else { "${conf.url}/" } }
+    let host = req.header("X-Forwarded-Host") ?? req.header("Host") ?? "localhost"
+    let sort = if (req.header("X-Forwarded-Proto") ?? "http").starts_with("https") { "https" } else { "http" }
+    "$sort://$host/"
+}
+
+priv fn html_text(s: str) -> str { s.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("'","&#39;").replace("\"","&quot;") }
+
+/// The page, named for the project where a link to it is shown.
+priv fn page(site: Site, hall: std.sync.Shared<std.sync.Mutex<Hall>>, room: str, now: u64) -> http.Response needs { std.sys.Fs } {
+    let head = "<base href='${if room == "" { "./" } else { "../" }}'>"
+    let name = if room == "" { "" } else { std.sync.Shared.with_mutex(hall,{ mut h => if find_room(mut h,room,now) is .Some(at) { h.rooms[at].about.name.clone() } else { "" } }) }
+    if name != "" { head.push("<meta property='og:title' content='${html_text(name)}'><meta property='og:description' content='Open the script and help'><meta property='og:site_name' content='Forge graph'>") }
+    http.Response.text(200,site.index.replace("<!--head-->",head)).with_content_type("text/html; charset=utf-8").with_header("Cache-Control","no-cache").with_header("Referrer-Policy","same-origin")
+}
+
+/// Files with a name made from what's in them never change, so a browser asks once.
+priv fn asset(site: Site, name: str) -> http.Response {
+    for f in site.files {
+        if f.name != name { continue }
+        return http.Response.bytes(200,f.data.clone()).with_content_type(f.kind).with_header("Content-Encoding","gzip").with_header("Cache-Control","public, max-age=31536000, immutable")
+    }
+    http.Response.status(404)
+}
+
+/// The game's pictures and sounds, when the host has put them beside the page.
+priv fn media(conf: Conf, shelf: str, path: str) -> http.Response needs { std.sys.Fs } {
+    if path.contains("..") || path.contains("\\") || path.contains("//") || path.starts_with("/") { return http.Response.status(404) }
+    let kind = if path.ends_with(".png") { "image/png" } else if path.ends_with(".ogg") { "audio/ogg" } else if path.ends_with(".mp3") { "audio/mpeg" } else if path.ends_with(".wav") { "audio/wav" } else { return http.Response.status(404) }
+    let data: Option<Vec<u8>> = try std.sys.Fs.read("${conf.site}/$shelf/$path")
+    let .Some(d) = move data else { return http.Response.status(404).with_header("Cache-Control","public, max-age=3600") }
+    http.Response.bytes(200,move d).with_content_type(kind).with_header("Cache-Control","public, max-age=604800")
+}
+
+/// The page's own quick calls.
+priv fn quick(hall: std.sync.Shared<std.sync.Mutex<Hall>>, conf: Conf, text: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.SseHub } {
+    let .Ok(req) = try std.json.Value.parse(text) else { return error("Invalid request") }
+    let action = read(req,"op")
+    let now = clock()
+    if action == "create" {
+        let .Some(doc) = req.get_view("doc") else { return error("Nothing to share") }
+        if !(doc.get("graphs") ?? .Null).is_array() { return error("Nothing to share") }
+        let packed = std.compress.gzip.compress(std.bytes.of_str(doc.encode()))
+        let about = About { name:read(doc,"name"), made:now }
+        let id = std.sync.Shared.with_mutex(hall,{ mut h => (try make_room(mut h,packed,about)).ok() ?? "" })
+        return if id == "" { error("The server is full") } else { "{\"room\":\"$id\"}" }
+    }
+    let room = read(req,"room")
+    if action == "leave" {
+        std.sync.Shared.with_mutex(hall,{ mut h => if find_room(mut h,room,now) is .Some(at) { part(mut h,at,read(req,"id"),now) } })
+        return "{}"
+    }
+    if action != "sync" { return error("Unknown action") }
+    let .Ok(b) = try std.json.decode<scope.Beat>(text) else { return error("Invalid request") }
+    std.sync.Shared.with_mutex(hall,{ mut h =>
+        let .Some(at) = find_room(mut h,room,now) else { return error("That project is gone") }
+        let r: Option<scope.Reply> = try exchange(mut h,at,b.me.id,b.since,b.changes)
+        let .Some(reply) = r else { return error("This project is full") }
+        reply.peers = meet(mut h,at,b.me,now)
+        reply.people = people_of(h.rooms[at])
+        std.json.encode(reply)
+    })
+}
+
+pub struct Made { id: str = "", url: str = "", report: scope.Report = scope.Report { name:"" }, why: str = "" }
+
+/// A new project from a Waypoint link, or a post with one in it.
+priv fn new_project(hall: std.sync.Shared<std.sync.Mutex<Hall>>, conf: Conf, base: str, link: str, question: str, by: str) -> Made needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random } {
+    let s = done(Job { do:"make", root:conf.root.clone(), site:conf.site.clone(), link:link.clone(), question:question.clone(), author:by.clone() })
+    if s.bad || s.file == "" { return Made { why:s.text.clone() } }
+    let doc: Option<Vec<u8>> = try std.sys.Fs.read(s.file)
+    if s.file.ends_with(".new") { let _ = try std.sys.Fs.remove(s.file) }
+    let about = About { name:s.name.clone(), link:plain_link(link), made:clock() }
+    let id = std.sync.Shared.with_mutex(hall,{ mut h => (try make_room(mut h,doc ?? [],about)).ok() ?? "" })
+    if id == "" { return Made { why:"The server is full" } }
+    let url = "${base}p/$id"
+    Made { id, url:url.clone(), report:placed(s.report,url) }
+}
+
+priv fn plain_link(text: str) -> str { if link_parts(text) is .Some((kind,id,_)) { "$SITE/$kind/$id" } else { "" } }
+
+/// The report with each problem's link.
+priv fn placed(r: scope.Report, url: str) -> scope.Report {
+    let out = r.clone()
+    for q in mut out.problems { if q.url != "" { q.url = "$url#${q.url}" } }
+    out
+}
+
+/// The answer a bot gets: the project and what's wrong with it.
+priv fn described(id: str, url: str, r: scope.Report, more: str) -> str {
+    let body = std.json.encode(r)
+    "{\"id\":\"$id\",\"url\":${std.json.encode(url)},$more${body[1..body.len()]}"
+}
+
+/// A bot may be asked for a key.
+priv fn allowed(req: http.Request, conf: Conf) -> bool { conf.key == "" || std.crypto.ct_eq(std.bytes.of_str(req.bearer() ?? ""),std.bytes.of_str(conf.key)) }
+
+/// What takes a while.
+priv fn slow(hall: std.sync.Shared<std.sync.Mutex<Hall>>, conf: Conf, meta: http.RequestMeta, req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, http.SseHub } {
+    let text = std.text.from_utf8_slice(req.body_bytes()) ?? ""
+    let base = base_of(req,conf)
+    let room = req.param(0) ?? ""
+    if !allowed(req,conf) && meta.route_id is 11 | 12 | 13 | 14 { return json(401,error("Give the server's key: Authorization: Bearer …")) }
+    match meta.route_id {
+        // The page.
+        10 => {
+            let req = std.json.Value.parse(text) ?? .Null
+            if read(req,"op") == "ask" { return plain(ask(hall,conf,read(req,"room"),read(req,"comment"))) }
+            let s = done(Job { do:"waypoint", root:conf.root.clone(), site:conf.site.clone(), link:read(req,"link"), have:read(req,"have") })
+            if s.bad { return plain(error(s.text)) }
+            if s.file == "" { return json(200,"{}") }
+            let data: Option<Vec<u8>> = try std.sys.Fs.read(s.file)
+            json(200,"{\"name\":${std.json.encode(s.name)},\"version\":\"${s.version}\",\"kept\":${s.old},\"bytes\":\"${std.enc.base64_str(data ?? [],.Standard)}\"}")
+        }
+        11 => {
+            let .Ok(req) = try std.json.Value.parse(text) else { return json(400,error("Send JSON")) }
+            let link = read(req,"link")
+            let m = new_project(hall,conf,base,if link == "" { read(req,"text") } else { link },read(req,"question"),read(req,"by"))
+            if m.why != "" { return json(422,error(m.why)) }
+            let r = m.report.clone()
+            r.post = "${r.post}\n${m.url}"
+            json(201,described(m.id,m.url,r,""))
+        }
+        12 => {
+            let now = clock()
+            let people: Option<(Vec<scope.Person>, u64, str)> = std.sync.Shared.with_mutex(hall,{ mut h => if find_room(mut h,room,now) is .Some(at) { Option<(Vec<scope.Person>, u64, str)>.Some((people_of(h.rooms[at]),h.rooms[at].here.len(),h.rooms[at].about.link.clone())) } else { Option<(Vec<scope.Person>, u64, str)>.None } })
+            let .Some((who,here,link)) = people else { return json(404,error("There is no such project")) }
+            let s = done(Job { do:"report", root:conf.root.clone(), site:conf.site.clone(), room:room.clone() })
+            if s.bad { return json(500,error(s.text)) }
+            let url = "${base}p/$room"
+            let r = placed(s.report,url)
+            r.post = "${r.post}\n$url"
+            json(200,described(room,url,r,"\"link\":${std.json.encode(link)},\"here\":$here,\"people\":${std.json.encode(who)},"))
+        }
+        13 => {
+            let (said,bad) = on_project(hall,conf,room,req.param(1) ?? "",if text.trim() == "" { "{}" } else { text })
+            json(if bad { 422 } else { 200 },if bad { error(said) } else { "{\"text\":${std.json.encode(said)}}" })
+        }
+        14 | 15 => {
+            let reply = mcp(hall,conf,base,room,text)
+            if reply == "" { http.Response.empty(202) } else { json(200,reply) }
+        }
+        _ => http.Response.status(404)
+    }
+}
+
+/// Have the host's model answer a comment. The page doesn't wait: it sees what the model does.
+priv fn ask(hall: std.sync.Shared<std.sync.Mutex<Hall>>, conf: Conf, room: str, comment: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Process, http.SseHub } {
+    if !conf.model { return error("This server has no model") }
+    let now = clock()
+    let why = std.sync.Shared.with_mutex(hall,{ mut h =>
+        if h.hour != now/3600000 { h.hour = now/3600000; h.asked = 0 }
+        if find_room(mut h,room,now).is_none() { return "That project is gone" }
+        if h.asked >= conf.asks { return "The model has been asked too much this hour" }
+        h.asked += 1
+        ""
+    })
+    if why != "" { return error(why) }
+    let job = Job { do:"ask", root:conf.root.clone(), site:conf.site.clone(), room:room.clone(), question:comment.clone() }
+    have_done(job,{ s => take_said(hall,room,s) })
+    "{}"
+}
+
+pub layer Quick(hall: std.sync.Shared<std.sync.Mutex<Hall>>, conf: Conf, site: Site): http.Exchange needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.SseHub } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        for (path,id) in [("/",1u32),("/p/{room}",2),("/p/{room}/doc",3),("/a/{name}",4),("/version",5),("/events",6),("/icons/*path",7),("/sounds/*path",8),("/api/tools",9)] { b.add_with_plan(.Get,path,id,http.BodyPlan.Discard)? }
+        b.add_with_plan(.Post,"/api",20,http.BodyPlan.Buffer {})?
+        for (path,id) in [("/work",10u32),("/api/projects",11),("/api/projects/{room}/tools/{tool}",13),("/mcp",14),("/mcp/{room}",15)] { b.add_with_plan(.Post,path,id,http.BodyPlan.Worker {})? }
+        b.add_with_plan(.Get,"/api/projects/{room}",12,http.BodyPlan.Worker {})?
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let first = req.param(0) ?? ""
+        let now = clock()
+        let r = match meta.route_id {
+            1 => page(site,hall,"",now)
+            2 => page(site,hall,first,now)
+            3 => {
+                let data: Option<Vec<u8>> = if is_room(first) { try std.sys.Fs.read("${folder(conf.root,first)}/doc.gz") } else { .None }
+                if move data is .Some(d) { http.Response.bytes(200,move d).with_content_type("application/json").with_header("Content-Encoding","gzip").with_header("Cache-Control","private, max-age=31536000, immutable") } else { json(404,error("That project is gone")) }
+            }
+            4 => asset(site,first)
+            5 => json(200,"{\"version\":\"${site.version}\",\"model\":${conf.model}}")
+            6 => {
+                let (room,me) = who_asks(req)
+                if room != "" && (!http.SseHub.subscribe(meta.conn_id,room)) { return .Reply(http.Response.status(503)) }
+                std.sync.Shared.with_mutex(hall,{ mut h => h.streams.push(Stream { conn:meta.conn_id, room:room.clone(), peer:me.clone() }); if room != "" { stream(mut h,room,me,true,now) } })
+                // nginx holds an answer back until it's whole, unless told not to.
+                let head = http.ResponseHead.sse().with_header("X-Accel-Buffering","no") ?? http.ResponseHead.sse()
+                return .Sse { head, config:http.SseConfig { heartbeat_ms:25000 } }
+            }
+            7 => media(conf,"icons",first)
+            8 => media(conf,"sounds",first)
+            9 => json(200,functions())
+            20 => {
+                // Nobody's page elsewhere may send here for them.
+                if !(req.header("Content-Type") ?? "").starts_with("application/json") { return .Reply(json(415,error("POST JSON here"))) }
+                plain(quick(hall,conf,std.text.from_utf8_slice(req.body_bytes()) ?? ""))
+            }
+            _ => http.Response.status(if meta.match_status == 0 { 404 } else { meta.match_status })
+        }
+        .Reply(r)
+    }
+
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
+        if meta.route_id != 6 { return }
+        let now = clock()
+        std.sync.Shared.with_mutex(hall,{ mut h =>
+            let .Some(i) = h.streams.find_index({ s => s.conn.slot == meta.conn_id.slot && s.conn.gen == meta.conn_id.gen }) else { return }
+            let s = h.streams[i].clone()
+            let _ = try h.streams.remove(i)
+            if s.room != "" { stream(mut h,s.room,s.peer,false,now) }
+        })
+    }
+}
+
+/// `/events?room=…&id=…`, or neither for a page that is only waiting for a new version.
+priv fn who_asks(req: http.Request) -> (str, str) {
+    let room = ""
+    let me = ""
+    for bit in (std.text.from_utf8_slice(req.query()) ?? "").split("&") {
+        if bit.starts_with("room=") { room = bit[5..bit.len()].clone() }
+        if bit.starts_with("id=") { me = bit[3..bit.len()].clone() }
+    }
+    if is_room(room) && me.len() < 40 { (room,me) } else { ("","") }
+}
+
+pub layer Slow(hall: std.sync.Shared<std.sync.Mutex<Hall>>, conf: Conf): http.WorkerHandler needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, http.SseHub } {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if (meta.route_id != 12) && !(req.header("Content-Type") ?? "").starts_with("application/json") { return .Reply(json(415,error("POST JSON here"))) }
+        .Reply(slow(hall,conf,meta,req))
+    }
+}
+
+pub layer Tidy(hall: std.sync.Shared<std.sync.Mutex<Hall>>): http.Ticker needs { std.sys.Fs, std.sys.Clock, http.SseHub } {
+    fn on_tick(_now_ms: u64) -> http.TickAction { let now = clock(); std.sync.Shared.with_mutex(hall,{ mut h => tidy(mut h,now) }); .Continue }
+}

@@ -1,0 +1,337 @@
+namespace scope
+
+//! Every variable, custom event and stopwatch in the file, and everywhere each is used: who writes it,
+//! who reads it, and which event those run from.
+
+pub struct Use {
+    pub brain: u64
+    pub node: u64
+    /// The node's op: declare, set, increment, toggle, get, trigger or listen, or a stopwatch's role.
+    pub role: str
+}
+
+pub struct Name {
+    pub symbol: str
+    pub name: str
+    /// Local, Global or Object. An event is Local or Global; a stopwatch has none.
+    pub place: str
+    pub ty: str
+    /// What it starts as, when that's typed in.
+    pub start: str = ""
+    pub color: u32 = 0x9aa7b8ff
+    /// Its id in the project's own list, when it has one.
+    pub listed: str = ""
+    pub declared: bool = false
+    /// A stopwatch that some node sets going.
+    pub runs: bool = false
+    /// Sets or triggers, then gets or listeners.
+    pub writes: u64 = 0
+    pub reads: u64 = 0
+    pub uses: Vec<Use> = []
+    /// Declared one way and used another: what this half says of the other, and where that is.
+    pub clash: str = ""
+    pub clash_kind: str = ""
+    pub other: Vec<Use> = []
+}
+
+priv fn role_order(role: str) -> u64 { match role { "declare" | "create" => 0, "set" | "increment" | "toggle" | "trigger" | "start" | "restart" | "pause" | "reset" => 1, _ => 2 } }
+
+/// The names of one kind, "variable", "event" or "stopwatch", in the order the file has them.
+pub fn names_of(p: Project, kind: str) -> Vec<Name> {
+    let events = kind == "event"
+    let watch = kind == "stopwatch"
+    let out = Vec.new<Name>()
+    let at = Map.new<str,u64>()
+    let bound = Set.new<str>()
+    for g in 0..p.brains.len() {
+        for i in 0..p.brains[g].nodes.len() {
+            let n = p.brains[g].nodes[i]
+            if !n.symbol.starts_with(kind) || !n.symbol[kind.len()..n.symbol.len()].starts_with("/") { continue }
+            if at.lookup(n.symbol).is_none() {
+                at.insert(n.symbol.clone(),out.len())
+                let bits = n.symbol.split("/")
+                let place = if watch { "" } else if events { if bits[1] == "global" { "Global" } else { "Local" } } else { bits[1].split(" ").get_cloned(0) ?? "" }
+                out.push(Name { symbol:n.symbol.clone(), name:symbol_name(n.symbol), place, ty:if events || watch { kind.clone() } else { bits[2].clone() } })
+            }
+            let k = at.lookup(n.symbol) ?? 0
+            let id = if events { n.event.clone() } else { n.variable.clone() }
+            if id != "" { let _ = bound.insert(id.clone()); out[k].listed = id }
+            let role = role_of(n)
+            if watch && starts_watch(n) { out[k].runs = true }
+            match role_order(role) {
+                0 => {
+                    out[k].declared = true
+                    if n.pin("initial_value",true) is .Some(j) { out[k].start = if n.pins[j].wires > 0 { "Wired" } else if n.pins[j].value == "" { "" } else { value_text(n.pins[j]) } }
+                }
+                1 => out[k].writes += 1
+                _ => out[k].reads += 1
+            }
+            for q in n.pins { if q.id is "value" | "initial_value" { out[k].color = q.color } }
+            out[k].uses.push(Use { brain:g, node:i, role })
+        }
+    }
+    for n in mut out { n.uses.sort_by({ x, y => std.Ord.cmp((role_order(x.role),x.brain,x.node),(role_order(y.role),y.brain,y.node)) }) }
+    if watch {
+        for n in mut out { n.uses.sort_by({ x, y => std.Ord.cmp((role_order(x.role),if x.role == "reach" { 1u64 } else { 0u64 },reach_at(p,x)),(role_order(y.role),if y.role == "reach" { 1u64 } else { 0u64 },reach_at(p,y))) }) }
+        return out
+    }
+    if !events { find_clashes(mut out) }
+    // What the project lists and nothing uses.
+    let list = (try std.json.Value.parse(if events { p.events } else { p.variables })).ok() ?? .Null
+    if list.is_array() {
+        for i in 0..list.len() {
+            let v = list.at(i) ?? .Null
+            let id = read(v,"id")
+            let name = read(v,"name")
+            if id == "" || name == "" || bound.contains(id) { continue }
+            let place = if events { if read(v,"scope") == "" && flag(v,"global") { "Global" } else { if read(v,"scope") == "" { "Local" } else { read(v,"scope") } } } else { read(v,"scope") }
+            out.push(Name { symbol:"listed/$id", name, place, ty:if events { "event" } else { read(v,"type").replace("_","-") }, start:read(v,"initialValue"), listed:id })
+        }
+    }
+    out
+}
+
+/// Tie each undeclared variable to the Declare that was meant for it, and that Declare to it.
+priv fn find_clashes(mut all: Vec<Name>) {
+    for i in 0..all.len() {
+        if all[i].declared || all[i].uses.is_empty() { continue }
+        let best: u64 = 0
+        let k: u64 = 0
+        for j in 0..all.len() {
+            if !all[j].declared { continue }
+            let home = all[j].uses[0].brain == all[i].uses[0].brain
+            let rank = twin_rank(all[i].symbol,all[j].symbol,all[j].writes+all[j].reads == 0)*2
+            if rank > 0 && rank+(if home { 1u64 } else { 0u64 }) > best { best = rank+(if home { 1u64 } else { 0u64 }); k = j }
+        }
+        if best == 0 { continue }
+        let ty = all[i].ty != all[k].ty
+        let kind = if ty { "Declared as different type" } else if all[i].place == all[k].place { "Declared in different brain" } else { "Declared as different scope" }
+        let away = !ty && all[i].place == all[k].place
+        all[i].clash_kind = kind.clone()
+        all[i].clash = if ty { "Declared as ${words(all[k].ty)}" } else if away { "Declared in a different brain" } else { "Declared as ${all[k].place}" }
+        all[i].other = [u.clone() for u in all[k].uses if u.role == "declare"]
+        if all[k].writes+all[k].reads > 0 { continue }
+        all[k].clash_kind = kind.clone()
+        all[k].clash = if ty { "Used as ${words(all[i].ty)}" } else if away { "Used in a different brain" } else { "Used as ${all[i].place}" }
+        all[k].other = all[i].uses.clone()
+    }
+}
+
+/// What stands out about it, which is what a bug hunt looks for first.
+pub fn Name.state(n: Name) -> str {
+    if n.clash_kind != "" { return n.clash_kind.clone() }
+    if n.uses.is_empty() { return "Unused" }
+    if n.ty == "event" { return if n.reads == 0 { "Nothing listens" } else if n.writes == 0 { "Never triggered" } else { "In use" } }
+    if n.ty == "stopwatch" { return if !n.declared { "Never created" } else if !n.runs { "Never started" } else if n.reads == 0 { "Never read" } else { "In use" } }
+    if !n.declared { "Never declared" } else if n.writes == 0 && n.reads == 0 { "Unused" } else if n.writes == 0 { "Constant" } else if n.reads == 0 { "Never read" } else { "In use" }
+}
+
+/// The event a node runs from, or "". A data node runs with what reads it.
+priv fn runs_from(b: Brain, l: Links, node: u64) -> str {
+    let at = node
+    for _ in 0..256 {
+        if b.nodes[at].kind == "event" { return b.nodes[at].title.clone() }
+        let next: Option<u64> = .None
+        if b.nodes[at].kind == "data" { for w in l.out[at] { next = .Some(b.wires[w].to); break } }
+        else { for w in l.into[at] { if b.wires[w].ty == "exec" { next = .Some(b.wires[w].from); break } } }
+        at = next ?? return ""
+    }
+    ""
+}
+
+/// What a use does, in words: "Set to 5", "Read by Compare".
+priv fn use_words(b: Brain, l: Links, u: Use) -> str {
+    let n = b.nodes[u.node]
+    if watch_role(n.game) != "" && u.role != "elapsed" { return watch_words(b,l,u) }
+    let pin = match u.role { "declare" => "initial_value", "set" => "value", "increment" => "increment", _ => "" }
+    if pin != "" {
+        let j = n.pin(pin,true) ?? return "Set"
+        for w in l.into[u.node] {
+            if b.wires[w].into == j { return "${match u.role { "declare" => "Starts from", "set" => "Set from", _ => "Add" }} ${b.nodes[b.wires[w].from].title}" }
+        }
+        let text = if n.pins[j].value == "" { if u.role == "declare" { return "Declared" } else { "nothing" } } else { value_text(n.pins[j]) }
+        return "${match u.role { "declare" => "Starts as", "set" => "Set to", _ => "Add" }} $text"
+    }
+    match u.role {
+        "toggle" => "Toggled"
+        "trigger" => "Triggered"
+        "listen" => {
+            for w in l.out[u.node] { if b.wires[w].ty == "exec" { return "Runs ${b.nodes[b.wires[w].to].title}" } }
+            "Runs nothing"
+        }
+        _ => {
+            if l.out[u.node].is_empty() { return "Read, not used" }
+            let more = l.out[u.node].len()-1
+            "Read by ${b.nodes[b.wires[l.out[u.node][0]].to].title}${if more > 0 { " +$more" } else { "" }}"
+        }
+    }
+}
+
+priv fn role_glyph(role: str) -> str { match role { "declare" => "database", "set" | "increment" | "toggle" => "pencil-simple", "trigger" => "paper-plane-tilt", "listen" | "reach" => "lightning", "create" => "timer", "start" => "play", "restart" => "arrow-clockwise", "pause" => "pause", "reset" => "stop", _ => "eye" } }
+priv fn role_tone(role: str) -> str { match role_order(role) { 0 => "#9aa7b8", 1 => "#f5b83d", _ => "#7fb4ff" } }
+
+/// The name a symbol stands for, looked up when only the project's list has it.
+priv fn name_of(a: App, symbol: str) -> str {
+    for kind in ["variable","event","stopwatch"] { for n in names_of(a.project,kind) { if n.symbol == symbol { return n.name.clone() } } }
+    ""
+}
+
+// Changing one everywhere at once.
+
+/// The entry with one field changed.
+priv fn with_field(v: std.json.Value, name: str, value: str) -> std.json.Value {
+    let o = std.json.object()
+    if v is .Object { keys, values } { for i in 0..keys.len() { if keys[i] != name { o.push(keys[i],values[i]) } } }
+    o.push(name,text_value(value))
+    o.finish()
+}
+
+/// A list of things with ids, with one replaced, added, or taken out when `value` is "".
+pub fn relisted(list: str, id: str, value: str) -> str {
+    let doc = (try std.json.Value.parse(list)).ok() ?? .Null
+    let next = (try std.json.Value.parse(value)).ok() ?? .Null
+    let out = Vec.new<str>()
+    let there = false
+    if doc.is_array() {
+        for i in 0..doc.len() {
+            let v = doc.at(i) ?? .Null
+            if read(v,"id") != id { out.push(v.encode()); continue }
+            there = true
+            if !next.is_null() { out.push(next.encode()) }
+        }
+    }
+    if !there && !next.is_null() { out.push(next.encode()) }
+    "[${std.text.join(out,",")}]"
+}
+
+/// What changed in a list, as `v:` or `e:` changes that belong to no brain.
+priv fn list_changes(from: str, to: str, mark: str) -> Vec<Change> {
+    let maps: Vec<Map<str,str>> = []
+    for text in [from.clone(),to.clone()] {
+        let m = Map.new<str,str>()
+        let doc = (try std.json.Value.parse(text)).ok() ?? .Null
+        if doc.is_array() { for i in 0..doc.len() { let v = doc.at(i) ?? .Null; m.insert("$mark${read(v,"id")}",v.encode()) } }
+        maps.push(move m)
+    }
+    difference(maps[0],maps[1],"")
+}
+
+priv struct Before {
+    brains: Vec<Map<str,str>>
+    variables: str
+    events: str
+}
+
+priv fn whole(a: App) -> Before { Before { brains:[contents_of(b) for b in a.project.brains], variables:a.project.variables.clone(), events:a.project.events.clone() } }
+
+/// Finish an edit that may have touched any brain and the project's lists: one step to undo.
+priv fn commit_whole(mut a: App, before: Before, label: str) {
+    let p = a.project
+    let forward = list_changes(before.variables,p.variables,"v:")
+    let back = list_changes(p.variables,before.variables,"v:")
+    forward.append_move(list_changes(before.events,p.events,"e:"))
+    back.append_move(list_changes(p.events,before.events,"e:"))
+    for i in 0..a.project.brains.len() {
+        settle(mut a.project.brains[i])
+        let after = contents_of(a.project.brains[i])
+        let id = a.project.brains[i].id.clone()
+        forward.append_move(difference(before.brains[i],after,id))
+        back.append_move(difference(after,before.brains[i],id))
+    }
+    check_project(mut a.project)
+    finish_step(mut a,move forward,move back,label)
+}
+
+/// Change the name or scope of a variable, event or stopwatch on every node that has it.
+priv fn edit_name(mut a: App, symbol: str, what: str, value: str) {
+    let events = symbol.starts_with("event/")
+    let before = whole(a)
+    let ids = Set.new<str>()
+    if symbol.starts_with("listed/") { let _ = ids.insert(tail(symbol.replace("listed/","listed:"))) }
+    for b in mut a.project.brains {
+        for i in 0..b.nodes.len() {
+            if b.nodes[i].symbol != symbol { continue }
+            let id = if events { b.nodes[i].event.clone() } else { b.nodes[i].variable.clone() }
+            if id != "" { let _ = ids.insert(id) }
+            if what == "name" { call_it(mut b,i,value) } else { for q in mut b.nodes[i].pins { if q.input && q.ty == "scope" { q.value = value.clone() } } }
+        }
+    }
+    for id in ids.items() {
+        for list in [true,false] {
+            let text = if list { a.project.variables.clone() } else { a.project.events.clone() }
+            let doc = (try std.json.Value.parse(text)).ok() ?? .Null
+            if !doc.is_array() { continue }
+            for i in 0..doc.len() {
+                let v = doc.at(i) ?? .Null
+                if read(v,"id") != id { continue }
+                let next = relisted(text,id,with_field(v,what,value).encode())
+                if list { a.project.variables = move next } else { a.project.events = move next }
+                break
+            }
+        }
+    }
+    commit_whole(mut a,before,if what == "name" { "Rename" } else { "Change scope" })
+}
+
+/// Take a variable, event or stopwatch out of the file, with every node that uses it.
+priv fn drop_name(mut a: App, symbol: str) {
+    let before = whole(a)
+    let ids: Vec<str> = []
+    if symbol.starts_with("listed/") { ids.push(tail(symbol.replace("listed/","listed:"))) }
+    for g in 0..a.project.brains.len() {
+        let keys = Vec.new<str>()
+        for n in a.project.brains[g].nodes { if n.symbol == symbol { keys.push("n:${n.id}"); ids.push(n.variable.clone()); ids.push(n.event.clone()) } }
+        if !keys.is_empty() { remove_keys(mut a.project.brains[g],keys) }
+    }
+    for id in ids {
+        if id == "" { continue }
+        a.project.variables = relisted(a.project.variables,id,"")
+        a.project.events = relisted(a.project.events,id,"")
+    }
+    a.sel.clear()
+    commit_whole(mut a,before,"Delete ${symbol_name(symbol)}")
+}
+
+/// Change what a variable starts as, on its Declare.
+priv fn set_start(mut a: App, symbol: str, text: str) {
+    let before = whole(a)
+    for b in mut a.project.brains {
+        for n in mut b.nodes {
+            if n.symbol != symbol || n.op != "declare" { continue }
+            for q in mut n.pins {
+                if q.id != "initial_value" { continue }
+                if q.editor == "Number" { q.value = number_text(text) ?? return } else { q.value = text.clone() }
+            }
+        }
+    }
+    commit_whole(mut a,before,"Set start value")
+}
+
+/// Edit what it starts as: here for a word or number, on its Declare for anything else.
+priv fn edit_start(mut a: App, symbol: str) {
+    for g in 0..a.project.brains.len() {
+        for n in a.project.brains[g].nodes.clone() {
+            if n.symbol != symbol || n.op != "declare" { continue }
+            let j = n.pin("initial_value",true) ?? return
+            let q = n.pins[j]
+            if q.wires == 0 && q.editor == "Boolean" { set_start(mut a,symbol,if q.value == "true" { "false" } else { "true" }) }
+            else if q.wires == 0 && q.editor is "Number" | "Text" { a.edit = Editor { kind:"start", key:symbol.clone(), text:q.value.clone() } }
+            else { go_to_brain(mut a,g); go_to_node(mut a,n.id) }
+            return
+        }
+    }
+}
+
+/// Put a node for it on the canvas, by what the node does.
+priv fn place_name(mut a: App, c: Catalog, role: str, symbol: str, x: f64, y: f64) {
+    let .Some(n) = names_of(a.project,if is_watch(symbol) { "stopwatch" } else if symbol.starts_with("event/") { "event" } else { "variable" }).find({ n => n.symbol == symbol }) else { return }
+    for d in c.defs {
+        if d.replaced != "" || (if n.ty == "stopwatch" { watch_role(d.game) } else { d.op.clone() }) != role { continue }
+        let fits = if n.ty == "stopwatch" { true } else if n.ty == "event" { d.is_global == (n.place == "Global") && !d.is_async } else { d.id == "$role-${n.ty}-variable" }
+        if !fits { continue }
+        a.finder = Finder { x, y }
+        add_node(mut a,c,d.id,n.name,if n.ty == "event" { "" } else { n.place.clone() })
+        return
+    }
+    say(mut a,"There's no node for that")
+}

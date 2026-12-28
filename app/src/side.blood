@@ -1,0 +1,184 @@
+namespace scope
+
+//! The left sidebar: a strip of tabs, and the open one beside it. Each answers a question
+//! someone debugging has: what's wrong, where am I, where is it, who changes this, who fires
+//! that, what did people say. The lists themselves are in the `side_*` files.
+
+@derive(bind.Pack)
+pub struct Side {
+    wide: f64 = 312.0
+    /// The tab Ctrl B opens again.
+    last: str = "issues"
+    /// Problems of every brain, not only this one; and the hints among them.
+    everywhere: bool = false
+    hints: bool = true
+    /// How a search matches.
+    query: str = ""
+    strict: bool = false
+    whole: bool = false
+    hit: u64 = 0
+    group: str = "scope"
+    sort: str = "name"
+    /// Rows that aren't as they start: opened or folded.
+    turned: Vec<str> = []
+}
+
+priv const TABS: [str; 7] = ["issues","brains","search","variables","events","stopwatches","comments"]
+
+pub fn is_tab(name: str) -> bool { for t in TABS { if t == name { return true } }; false }
+
+/// How much of the screen it takes from the left.
+pub fn side_room(a: App) -> f64 { if a.panel == "" { 70.0 } else { 70.0+a.side.wide } }
+
+priv fn is_open(a: App, key: str, starts: bool) -> bool { starts != a.side.turned.contains(key) }
+priv fn caret(open: bool) -> str { if open { "open" } else { "shut" } }
+
+priv fn finding(a: App) -> kit.Find { kit.Find { text:a.find.trim() } }
+/// Whether a filter lets a name through: each of its words is somewhere in it.
+priv fn passes(filter: str, text: str) -> bool {
+    let t = std.text.lower(text)
+    std.text.lower(filter).split(" ").all({ w => t.contains(w) })
+}
+
+priv fn panel_html(a: App) -> str {
+    if a.project.brains.is_empty() { return "" }
+    let errors: u64 = 0
+    let warnings: u64 = 0
+    let talk: u64 = 0
+    for b in a.project.brains {
+        errors += b.issues.count({ x => x.level == "error" })
+        warnings += b.issues.count({ x => x.level == "warning" })
+        talk += b.comments.count({ c => c.parent == "" && !c.done })
+    }
+    let h = "<nav class='panel side${if a.panel == "" { " folded" } else { "" }}'><div class='rail' role='tablist'>"
+    for (id,glyph,tip,level,count) in [
+        ("issues","warning","Problems",if errors > 0 { "error" } else { "warning" },if errors > 0 { errors } else { warnings }),
+        ("brains","brain","Brains","",0u64),("search","magnifying-glass","Search  Ctrl F","",0u64),("variables","brackets-curly","Variables","",0u64),
+        ("events","lightning","Custom events","",0u64),("stopwatches","timer","Stopwatches","",0u64),("comments","chat-circle-text","Comments","quiet",talk)
+    ] { h.push(kit.tab("panel:$id",glyph,tip,a.panel == id,level,count)) }
+    h.push("<span class='grow'></span>${kit.button("sidebar","sidebar-simple","",kit.Look { tip:if a.panel == "" { "Open sidebar" } else { "Fold sidebar" }, keys:"Ctrl B" })}</div>")
+    if a.panel == "" { return "$h</nav>" }
+    let body = match a.panel {
+        "issues" => side_issues(a)
+        "brains" => side_brains(a)
+        "search" => side_search(a)
+        "variables" => side_names(a,"variable")
+        "events" => side_names(a,"event")
+        "stopwatches" => side_names(a,"stopwatch")
+        _ => side_comments(a)
+    }
+    "$h<div class='side-body' style='width:${a.side.wide.to_i64()}px'>$body</div>${kit.grip("side")}</nav>"
+}
+
+/// The title of a tab, what can be done to all of it, and its filter.
+priv fn side_top(name: str, buttons: str, field: str) -> str {
+    "<header class='side-top'><h2>${kit.esc(name)}</h2><span class='grow'></span>$buttons</header>${if field == "" { "" } else { "<div class='side-find'>$field</div>" }}"
+}
+
+priv fn side_comments(a: App) -> str {
+    let h = side_top("Comments",kit.tool("tool:comment","plus","Add a comment","C",a.tool == "comment"),"")
+    h.push("<div class='list'>")
+    let any = false
+    for done in [false,true] {
+        for g in 0..a.project.brains.len() {
+            let b = a.project.brains[g]
+            let rows = ""
+            let count: u64 = 0
+            for c in b.comments {
+                if c.parent != "" || c.done != done { continue }
+                count += 1
+                let on = if b.find(c.node) is .Some(i) { " · ${b.nodes[i].title}" } else { "" }
+                let replies = b.comments.count({ r => r.parent == c.id })
+                rows.push(kit.row("talk:$g:${c.id}",c.text,kit.Row { glyph:if done { "check-circle" } else { "chat-circle" }, tone:hex_text(ink_color(c.color)), detail:"${if c.author == "" { "Guest" } else { c.author.clone() }}$on${if replies > 0 { " · $replies replies" } else { "" }}", count:ago(a.now,c.time), on:a.sel.contains("c:${c.id}") }))
+            }
+            if count == 0 { continue }
+            any = true
+            let key = "comments/$g/$done"
+            let open = is_open(a,key,!done)
+            h.push(kit.head("fold:$key","${if done { "Resolved · " } else { "" }}${brain_name(a.project,g)}",kit.Row { caret:caret(open), count:"$count" }))
+            if open { h.push(rows) }
+        }
+    }
+    if !any { h.push("<p class='none'>No comments</p>") }
+    "$h</div>"
+}
+
+// Its commands.
+
+/// Open a tab, or fold the sidebar when that tab is open.
+priv fn turn_to(mut a: App, tab: str) {
+    let next = if tab == "" { if a.panel == "" { a.side.last.clone() } else { "" } } else if a.panel == tab { "" } else { tab.clone() }
+    if next != a.panel { a.find = "" }
+    a.panel = next
+    if a.panel != "" { a.side.last = a.panel.clone() }
+}
+
+priv fn set_side(mut a: App, what: str, value: str) {
+    match what {
+        "where" => a.side.everywhere = value == "all"
+        "hints" => a.side.hints = !a.side.hints
+        "strict" => { a.side.strict = !a.side.strict; a.side.hit = 0 }
+        "whole" => { a.side.whole = !a.side.whole; a.side.hit = 0 }
+        "group" => a.side.group = value.clone()
+        "sort" => a.side.sort = value.clone()
+        _ => {}
+    }
+}
+
+priv fn fold(mut a: App, key: str) {
+    if a.side.turned.contains(key) { a.side.turned.retain({ k => k != key }) } else { a.side.turned.push(key.clone()) }
+}
+
+/// A right click on a row, or its menu button.
+priv fn row_menu(mut a: App, key: str, x: f64, y: f64) {
+    let i = key.find(":") ?? return
+    a.menu = Menu { kind:key[0..i].clone(), key:tail(key), x, y }
+    a.stale = true
+}
+
+/// Something dragged out of a list and let go on the canvas. With Alt it's the other node.
+priv fn carried(mut a: App, c: Catalog, e: Event) {
+    if e.x < side_room(a) || !e.k.starts_with("name:") { return }
+    let symbol = tail(e.k)
+    let event = symbol.starts_with("event/")
+    let (x,y) = (a.gx(e.x),a.gy(e.y))
+    place_name(mut a,c,if is_watch(symbol) { if e.alt { "elapsed" } else { "reach" } } else if event { if e.alt { "trigger" } else { "listen" } } else if e.alt { "set" } else { "get" },symbol,x,y)
+}
+
+priv fn names_menu(a: App) -> str {
+    let h = ""
+    h.push("<h3>Group by</h3>")
+    for (id,text) in [("scope","Scope"),("type","Type"),("state","Problem"),("none","Nothing")] {
+        if id == "type" && a.panel != "variables" || id == "scope" && a.panel == "stopwatches" { continue }
+        h.push(kit.item("side-set:group:$id",if a.side.group == id || id == "none" && a.panel == "stopwatches" && a.side.group != "state" { "check" } else { "" },text,""))
+    }
+    h.push("${kit.rule()}<h3>Sort by</h3>")
+    for (id,text) in [("name","Name"),("uses","Most used"),("file","Order in file")] { h.push(kit.item("side-set:sort:$id",if a.side.sort == id { "check" } else { "" },text,"")) }
+    h
+}
+
+/// The menu of one variable, custom event or stopwatch.
+priv fn name_menu(a: App) -> str {
+    let s = a.menu.key
+    let event = s.starts_with("event/")
+    let h = ""
+    if is_watch(s) { h.push(watch_menu(s)) }
+    else if event {
+        h.push(kit.item("place:listen:$s","lightning","Add On","Drag"))
+        h.push(kit.item("place:trigger:$s","paper-plane-tilt","Add Trigger","Alt drag"))
+    } else {
+        h.push(kit.item("place:get:$s","eye","Add Get","Drag"))
+        h.push(kit.item("place:set:$s","pencil-simple","Add Set","Alt drag"))
+    }
+    h.push(kit.rule())
+    h.push(kit.item("rename-name:$s","text-t","Rename","Double click"))
+    if !event && !is_watch(s) {
+        h.push("${kit.rule()}<h3>Scope</h3>")
+        for (id,glyph) in [("Local","brain"),("Global","globe"),("Object","cube")] {
+            h.push(kit.item("scope:$id:$s",if s.starts_with("variable/$id") { "check" } else { glyph },id,""))
+        }
+    }
+    h.push(kit.rule())
+    h.push(kit.item("drop-name:$s","trash","Delete with its nodes",""))
+    h
+}

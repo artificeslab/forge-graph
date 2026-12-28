@@ -1,0 +1,9 @@
+/// The whole thing a host runs: the page, the projects, live editing, the bot's calls and MCP.
+Package {
+    name: "server"
+    entry: "server.main"
+    deps: [
+        Dep { name: "scope" }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

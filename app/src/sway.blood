@@ -1,0 +1,170 @@
+namespace scope
+
+//! What moves on after the pointer does. A wire's slack stays behind what it's joined to and
+//! swings back on a damped spring, and a node let go glides to the grid. Only what's drawn
+//! moves: a wire's ends and its ties stay where they are.
+
+@derive(Copy, bind.Pack)
+pub struct Swing {
+    /// The wire, and where the middle of its joints was last time.
+    id: u64
+    joints: u64
+    x: f64
+    y: f64
+    ox: f64 = 0.0
+    oy: f64 = 0.0
+    vx: f64 = 0.0
+    vy: f64 = 0.0
+}
+
+@derive(bind.Pack)
+pub struct Motion {
+    /// When the last frame was, and the seconds since the one before it.
+    clock: f64 = 0.0
+    lapse: f64 = 0.0
+    brain: str = ""
+    swings: Vec<Swing> = []
+    /// What's gliding, and how far it still has to go.
+    keys: Vec<str> = []
+    gx: f64 = 0.0
+    gy: f64 = 0.0
+    zoom: Drift
+    /// How far nodes have turned from all their pins, 0, to only their title, 1.
+    far: f64 = 0.0
+    /// The person asked their system for less motion.
+    calm: bool = false
+}
+
+priv const STIFFNESS: f64 = 190.0
+priv const DAMPING: f64 = 10.5
+priv const LAG: f64 = 0.85
+/// The most a wire's slack gets from one frame, and holds in all.
+priv const MOST_KICK: f64 = 40.0
+priv const MOST_SWING: f64 = 64.0
+/// How quickly a glide closes: this many seconds to a third of the way left.
+priv const GLIDE: f64 = 0.035
+
+/// A screen frame at `at` milliseconds.
+priv fn tick(mut m: Motion, at: f64) {
+    m.lapse = std.num.clamp((at-m.clock)/1000.0,0.0,1.0/30.0)
+    m.clock = at
+}
+
+priv fn glide_from(mut m: Motion, move keys: Vec<str>, dx: f64, dy: f64) {
+    if m.calm { return }
+    m.keys = keys
+    m.gx = dx
+    m.gy = dy
+}
+
+/// Bring the glide closer. True while it isn't there.
+priv fn glide(mut m: Motion) -> bool {
+    if m.keys.is_empty() { return false }
+    let left = std.f64.exp(-m.lapse/GLIDE)
+    m.gx *= left
+    m.gy *= left
+    if std.f64.abs(m.gx)+std.f64.abs(m.gy) >= 0.5 { return true }
+    m.keys.clear()
+    false
+}
+
+/// Seconds for nodes to turn into titles, or back.
+priv const TURN: f64 = 0.16
+
+/// Turn nodes towards what this zoom shows. True while they're between the two, so there's
+/// always another frame until they're one or the other.
+priv fn turn_far(mut m: Motion, far: bool, now: bool) -> bool {
+    let to = if far { 1.0 } else { 0.0 }
+    let step = m.lapse/TURN
+    if now || m.calm || std.f64.abs(to-m.far) <= step { m.far = to } else { m.far += if far { step } else { -step } }
+    m.far != to
+}
+
+priv fn capped(x: f64, y: f64, most: f64) -> (f64, f64) {
+    let len = std.f64.sqrt(x*x+y*y)
+    if len > most { (x*most/len,y*most/len) } else { (x,y) }
+}
+
+/// Move every wire's swing on and bend the wires by it. True while any still swings.
+priv fn swing_on(mut m: Motion, b: Brain, mut paths: Vec<Vec<Curve>>) -> bool {
+    if m.calm { m.swings.clear(); return false }
+    if m.brain != b.id { m.swings.clear(); m.brain = b.id.clone() }
+    let next = Vec.new<Swing>()
+    let moving = false
+    let t = m.lapse
+    for i in 0..paths.len() {
+        let w = b.wires[i]
+        let id = std.hash.xxh64(w.source,std.hash.xxh64(w.output,std.hash.xxh64(w.target,std.hash.xxh64(w.input,0))))
+        let (x,y) = (0.0f64,0.0f64)
+        let n = paths[i].len()
+        if n > 0 { x = paths[i][0].x; y = paths[i][0].y }
+        for c in paths[i] { x += c.u; y += c.v }
+        x /= (n+1).to_f64()
+        y /= (n+1).to_f64()
+        let s = Swing { id, joints:n, x, y }
+        if n > 0 && past(m.swings,i,id) is .Some(was) {
+            s.ox = was.ox
+            s.oy = was.oy
+            s.vx = was.vx
+            s.vy = was.vy
+            if was.joints == n {
+                let (kx,ky) = capped(x-was.x,y-was.y,MOST_KICK)
+                let (ox,oy) = capped(s.ox-kx*LAG,s.oy-ky*LAG,MOST_SWING)
+                s.ox = ox
+                s.oy = oy
+            }
+            s.vx += (-STIFFNESS*s.ox-DAMPING*s.vx)*t
+            s.vy += (-STIFFNESS*s.oy-DAMPING*s.vy)*t
+            s.ox += s.vx*t
+            s.oy += s.vy*t
+            if std.f64.abs(s.ox)+std.f64.abs(s.oy) < 0.05 && std.f64.abs(s.vx)+std.f64.abs(s.vy) < 0.5 { s.ox = 0.0; s.oy = 0.0; s.vx = 0.0; s.vy = 0.0 }
+            else { moving = true; bow(mut paths[i],s.ox,s.oy) }
+        }
+        next.push(s)
+    }
+    m.swings = next
+    moving
+}
+
+/// A wire's last swing: where it was in the list, unless wires came or went.
+priv fn past(all: Vec<Swing>, i: u64, id: u64) -> Option<Swing> {
+    if i < all.len() && all[i].id == id { return .Some(all[i]) }
+    for s in all { if s.id == id { return .Some(s) } }
+    .None
+}
+
+/// Bend a wire: each stretch between two things that hold it bows as one length of cable,
+/// nothing at its ends and the most in its middle.
+priv fn bow(mut path: Vec<Curve>, ox: f64, oy: f64) {
+    let i: u64 = 0
+    while i < path.len() {
+        let j = i
+        let total: f64 = 0.0
+        while j < path.len() && path[j].leg == path[i].leg { total += span_of((path[j].x,path[j].y),(path[j].u,path[j].v)); j += 1 }
+        total = std.num.max(total,0.000001)
+        let at: f64 = 0.0
+        for k in i..j {
+            let c = path[k]
+            let len = span_of((c.x,c.y),(c.u,c.v))
+            let (p,q,r,s) = (sag(at/total),sag((at+len/3.0)/total),sag((at+len*2.0/3.0)/total),sag((at+len)/total))
+            path[k] = Curve { x:c.x+ox*p, y:c.y+oy*p, a:c.a+ox*q, b:c.b+oy*q, c:c.c+ox*r, d:c.d+oy*r, u:c.u+ox*s, v:c.v+oy*s, leg:c.leg }
+            at += len
+        }
+        i = j
+    }
+}
+
+/// 1.15, so the middle of a single curve moves as far as it would by its two handles alone.
+priv fn sag(at: f64) -> f64 { 1.15*std.f64.sin(std.f64.PI*std.num.clamp(at,0.0,1.0)) }
+
+test "nodes always finish turning into titles, whichever way the zoom goes" {
+    let m = Motion { zoom:Drift {}, lapse:0.016 }
+    assert turn_far(mut m,true,false)
+    for _ in 0..4 { let _ = turn_far(mut m,true,false) }
+    assert m.far > 0.3 && m.far < 0.7
+    for _ in 0..12 { let _ = turn_far(mut m,false,false) }
+    assert m.far == 0.0 && !turn_far(mut m,false,false)
+    for _ in 0..12 { let _ = turn_far(mut m,true,false) }
+    assert m.far == 1.0 && !turn_far(mut m,true,false)
+    assert !turn_far(mut m,false,true) && m.far == 0.0
+}

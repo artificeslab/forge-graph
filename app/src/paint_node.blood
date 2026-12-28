@@ -1,0 +1,269 @@
+namespace scope
+
+//! A node, a pin and a collapsed group.
+
+priv fn paint_node(mut p: Pen, a: App, v: View, b: Brain, i: u64, bad: u64) {
+    let n = b.nodes[i]
+    let r = v.rect(node_rect(n))
+    if !v.sees(r) { return }
+    let z = v.cam.z
+    let key = "n:${n.id}"
+    let picked = a.picked(key)
+    let dim = v.tracing && !v.lit[i]
+    let share = if dim { 0.18 } else { 1.0 }
+    let look = look_of(a.colors,n)
+    let radius = if look.flat { 0.0 } else { 6.0*z }
+    let edge = if picked { look.pick } else if bad == 3 { mix(EDGE,BAD,0.7) } else if bad == 2 { mix(EDGE,WARN,0.45) } else if a.hot == key { STRONG } else { EDGE }
+    let (left,right) = (fade(look.left,share),fade(look.right,share))
+    if v.far < 1.0 { paint_near(mut p,a,v,b,i,bad,edge,look) }
+    if v.far == 0.0 { return }
+    // Far away a node is one solid piece of its title bar, with its title over all of it. While
+    // it turns into that, it comes up over the rest.
+    share *= v.far
+    draw_blend(mut p,r,radius,radius,fade(left,v.far),fade(right,v.far))
+    draw_box(mut p,r.grow(-0.5),radius,radius,0,fade(if bad < 2 && !picked { if look.flat { look.left } else { mix(BODY,node_color(n),0.6) } } else { edge },share),1.0)
+    if picked { draw_box(mut p,r.grow(1.5),radius+1.0,radius+1.0,0,fade(look.pick,v.far),1.0) }
+    if !dim { paint_title(mut p,n.title,r,z,v.far,look.ink) }
+    if bad > 1 { draw_disc(mut p,r.right()-2.0,r.y+2.0,4.0,fade(level_color(bad),v.far),fade(GROUND,v.far),1.5) }
+}
+
+/// A node near enough to read: its title bar, pins and values.
+priv fn paint_near(mut p: Pen, a: App, v: View, b: Brain, i: u64, bad: u64, edge: u32, look: Look) {
+    let n = b.nodes[i]
+    let r = v.rect(node_rect(n))
+    let z = v.cam.z
+    let picked = a.picked("n:${n.id}")
+    let dim = v.tracing && !v.lit[i]
+    let share = if dim { 0.18 } else { 1.0 }
+    let radius = if look.flat { 0.0 } else { 6.0*z }
+    let (left,right) = (fade(look.left,share),fade(look.right,share))
+    if !dim { draw_shadow(mut p,r,radius,14.0*z,3.0*z,fade(0x00000060,1.0-v.far)) }
+    let head = HEADER.to_f64()*z
+    draw_box(mut p,r,radius,radius,fade(look.body,if dim { 0.55 } else { 1.0 }),0,0.0)
+    draw_blend(mut p,Rect { x:r.x, y:r.y, w:r.w, h:head },radius,0.0,left,right)
+    path_start(mut p)
+    path_move(mut p,r.x,r.y+head)
+    path_line(mut p,r.right(),r.y+head)
+    path_stroke(mut p,fade(0x0000004d,share),1.0,0.0,false)
+    draw_box(mut p,r.grow(-0.5),radius,radius,0,fade(edge,share),1.0)
+    if picked { draw_box(mut p,r.grow(1.5),radius+1.0,radius+1.0,0,look.pick,1.0) }
+    let y = r.y+head/2.0
+    let x = r.x+14.0*z
+    let until = r.right()-14.0*z
+    for q in n.pins { if q.row < 0 { if q.input { x += INSET*z } else { until -= (INSET+2.0)*z } } }
+    // What a variable holds, or that it's an event, by its icon.
+    if n.symbol != "" {
+        if is_watch(n.symbol) { draw_icon(mut p,"timer",x+7.0*z,y,14.0*z,fade(if look.flat { look.ink } else { ACCENT },share)) }
+        else if n.holds == "" { draw_icon(mut p,"fill-lightning",x+7.0*z,y,14.0*z,fade(if look.flat { look.ink } else { ACCENT },share)) }
+        else if n.holds == "number" { draw_icon(mut p,"fill-x",x+7.0*z,y,14.0*z,fade(if look.flat { look.ink } else { n.hue },share)) }
+        else { draw_picture(mut p,type_icon(n.holds),x+7.0*z,y,14.0*z,fade(if look.flat { look.ink } else { n.hue },share)) }
+        x += 19.0*z
+    }
+    if bad > 1 {
+        draw_icon(mut p,if bad == 3 { "x-circle" } else { "warning" },until-7.0*z,y,14.0*z,fade(if look.flat { mix(level_color(bad),look.ink,if bad == 3 { 0.35 } else { 0.68 }) } else { level_color(bad) },share))
+        until -= 18.0*z
+    }
+    if n.is_async {
+        let w = (text_width("ASYNC",9.5,true)+10.0)*z
+        draw_box(mut p,Rect { x:until-w, y:y-8.0*z, w, h:16.0*z }.grow(-0.5),8.0*z,8.0*z,fade(if look.flat { look.ink } else { 0x0000005a },share),fade(TEXT,0.45*share),1.0)
+        draw_text(mut p,"ASYNC",until-w/2.0,y+0.5*z,9.5*z,true,fade(TEXT,share),1.0,0.0)
+        until -= w+6.0*z
+    }
+    draw_text(mut p,n.title,x,y+0.5*z,13.0*z,true,fade(look.ink,share),0.0,until-x)
+    let rings = Vec.new<(str, u32)>()
+    if bad > 1 { for q in b.issues { if q.node == n.id && q.pin != "" && q.level != "info" { rings.push((q.pin.clone(),if q.level == "error" { BAD } else { WARN })) } } }
+    for j in 0..n.pins.len() { paint_row(mut p,a,v,n,j,share,rings,look) }
+}
+
+/// A title over a whole node, wrapped, at the largest size that fits without cutting a word. It is
+/// laid out on the node, not on the screen, so zooming scales it and never wraps it anew.
+priv fn far_title(title: str, w: f64, h: f64) -> (Vec<str>, f64) {
+    let parts = title_parts(title)
+    let wide = [ text_width(part,1.0,true) for part in parts ]
+    let bare = [ text_width(part.trim(),1.0,true) for part in parts ]
+    let size = std.num.min(h*0.5,TALLEST)
+    while true {
+        let room = (w-20.0)/size
+        let starts: Vec<u64> = [0]
+        let row: f64 = 0.0
+        let widest: f64 = 0.0
+        for i in 0..parts.len() {
+            if row > 0.0 && row+bare[i] > room { starts.push(i); row = 0.0 }
+            widest = std.num.max(widest,row+bare[i])
+            row += wide[i]
+        }
+        if (widest <= room && starts.len().to_f64()*size*1.2 <= h-8.0) || size <= 8.0 {
+            starts.push(parts.len())
+            let lines = Vec.new<str>()
+            for k in 0..starts.len()-1 {
+                let line = ""
+                for i in starts[k]..starts[k+1] { line.push(parts[i]) }
+                lines.push(line.trim().clone())
+            }
+            return (lines,size)
+        }
+        size -= 1.0
+    }
+    ([],0.0)
+}
+
+/// Where a title may go on to the next line: at a space, and in a name written as one word,
+/// before a capital and after a dot or underscore.
+priv fn title_parts(title: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let from: u64 = 0
+    for i in 1..title.len() {
+        let (was,c) = (title.byte(i-1),title.byte(i))
+        let small = was >= 97 && was <= 122
+        if was == 32 || was == 46 || was == 95 || c == 40 || small && c >= 65 && c <= 90 { out.push(title[from..i].clone()); from = i }
+    }
+    out.push(title[from..title.len()].clone())
+    out
+}
+
+test "a long name breaks where its words do" {
+    assert title_parts("Trigger Player.initThing(a_b)").len() == 6
+    let (lines,size) = far_title("OnPlayerKilled(killedPlayer)",200.0,110.0)
+    assert size >= 20.0 && lines[0] == "OnPlayer"
+    assert far_title("Object Reference",240.0,62.0).0 == ["Object Reference"]
+}
+
+/// It fades as it gets too small to read, and is gone at UNREAD.
+priv fn paint_title(mut p: Pen, title: str, r: Rect, z: f64, share: f64, ink: u32) {
+    let (lines,at) = far_title(title,std.f64.floor(r.w/z+0.5),std.f64.floor(r.h/z+0.5))
+    let size = at*z
+    if size <= UNREAD { return }
+    let color = fade(ink,std.num.min((size-UNREAD)/2.0,1.0)*share)
+    let y = r.y+r.h/2.0-(lines.len().to_f64()-1.0)*size*0.6+size*0.04
+    for line in lines { draw_text(mut p,line,r.x+r.w/2.0,y,size,true,color,1.0,0.0); y += size*1.2 }
+}
+
+pub fn level_color(bad: u64) -> u32 { match bad { 3 => BAD, 2 => WARN, _ => 0x7fb4ffff } }
+
+/// One pin: its socket, its label and its value.
+priv fn paint_row(mut p: Pen, a: App, v: View, n: Node, j: u64, share: f64, rings: Vec<(str, u32)>, look: Look) {
+    let q = n.pins[j]
+    let z = v.cam.z
+    let x = v.x(pin_x(node_rect(n),q.input))
+    let y = v.y((n.y+row_y(q.row)).to_f64())
+    let fits = share
+    // While a wire is being dragged, the pins it can't go to step back.
+    if a.drag.kind == "wire" && !takes(a,n,j) { fits = share*0.25 }
+    if !q.property {
+        for (pin,color) in rings { if pin == q.id { draw_disc(mut p,x,y,10.0*z,fade(color,0.22*share),fade(color,share),1.5) } }
+        paint_socket(mut p,x,y,z,q.ty == "exec",q.wires > 0,fade(if q.ty == "exec" { if look.flat && q.row < 0 { look.ink } else { 0xe8eef5ff } } else { q.color },fits),a.hot_pin == pin_key(n,j),if look.flat && q.row < 0 { look.left } else { look.body })
+    }
+    if q.row < 0 { return }
+    let exec = q.ty == "exec"
+    let missing = q.input && q.wires == 0 && q.value == "" && !exec && is_needed(n,q)
+    let color = fade(if missing { 0xf19a9aff } else if exec && !q.input { TEXT } else { DIM },fits)
+    if !q.input {
+        draw_text(mut p,q.label,x-(LABEL-INSET)*z,y+0.5*z,12.0*z,exec,color,2.0,0.0)
+        return
+    }
+    if !stands_alone(q) { draw_text(mut p,q.label,if q.property { v.x(n.x.to_f64()+12.0) } else { x+(LABEL-INSET)*z },y+0.5*z,12.0*z,false,color,0.0,0.0) }
+    let .Some(own) = value_rect(n,j) else { return }
+    let r = v.rect(own)
+    let open = a.edit.kind == "value" && a.edit.key == "n:${n.id}" && a.edit.pin == q.id
+    if open { return }
+    let hot = a.hot_pin == "value ${pin_key(n,j)}"
+    if q.editor == "Boolean" {
+        let on = is_ticked(q)
+        draw_box(mut p,r.grow(-0.5),r.h/2.0,r.h/2.0,fade(if on { ACCENT } else { 0x1e242cff },fits),fade(if hot { PICK } else if on { ACCENT } else { STRONG },fits),1.0)
+        draw_disc(mut p,if on { r.right()-r.h/2.0 } else { r.x+r.h/2.0 },y,5.0*z,fade(if on { 0x04140fff } else { DIM },fits),0,0.0)
+        return
+    }
+    draw_box(mut p,r.grow(-0.5),4.0*z,4.0*z,fade(FIELD,fits),fade(if hot { PICK } else { LINE },fits),1.0)
+    let ink = if q.value == "" { FAINT } else if is_name(n,q) { ACCENT } else { TEXT }
+    if q.ty == "team" && team_of(q.value) is .Some(k) { ink = mix(TEAMS[k].1,0xffffffff,0.3) }
+    let lead = art_room(q)*z
+    if lead > 0.0 { draw_picture(mut p,q.art,r.x+11.0*z,y,13.0*z,fade(ink,fits)) }
+    draw_text(mut p,value_text(q),r.x+5.0*z+lead,y+0.5*z,12.0*z,false,fade(ink,fits),0.0,r.w-6.0*z-lead)
+}
+
+priv fn pin_key(n: Node, j: u64) -> str { "${n.id}/${n.pins[j].id}/${if n.pins[j].input { "in" } else { "out" }}" }
+
+/// A pin: a broad arrow for execution, a ring
+/// with a small arrow for data, both pointing the way things go. Filled when wired.
+priv fn paint_socket(mut p: Pen, x: f64, y: f64, z: f64, exec: bool, wired: bool, color: u32, hot: bool, hole: u32) {
+    if hot { draw_disc(mut p,x,y,11.0*z,fade(color,0.24),fade(color,0.9),1.5) }
+    let fill = if wired { color } else { hole }
+    if exec {
+        path_start(mut p)
+        path_move(mut p,x-6.0*z,y-6.0*z)
+        path_line(mut p,x+1.0*z,y-6.0*z)
+        path_line(mut p,x+7.0*z,y)
+        path_line(mut p,x+1.0*z,y+6.0*z)
+        path_line(mut p,x-6.0*z,y+6.0*z)
+        path_close(mut p)
+        path_fill(mut p,fill)
+        path_stroke(mut p,color,1.6*z,0.0,false)
+        return
+    }
+    draw_disc(mut p,x-1.5*z,y,4.2*z,fill,color,1.8*z)
+    path_start(mut p)
+    path_move(mut p,x+5.1*z,y-2.6*z)
+    path_line(mut p,x+8.3*z,y)
+    path_line(mut p,x+5.1*z,y+2.6*z)
+    path_close(mut p)
+    path_fill(mut p,color)
+}
+
+/// Whether the wire being dragged can end on this pin.
+priv fn takes(a: App, n: Node, j: u64) -> bool {
+    let q = n.pins[j]
+    if n.id == a.drag.node { return q.id == a.drag.pin && q.input == a.drag.input }
+    if q.input == a.drag.input || q.property { return false }
+    let b = a.project.brains[a.at]
+    let .Some(i) = b.find(a.drag.node) else { return false }
+    let .Some(k) = b.nodes[i].pin(a.drag.pin,a.drag.input) else { return false }
+    let from = b.nodes[i].pins[k]
+    if from.input { compatible(q.ty,from.ty) } else { compatible(from.ty,q.ty) }
+}
+
+priv fn paint_group(mut p: Pen, a: App, v: View, b: Brain, s: Scene, g: u64, bad: Vec<u64>) {
+    let r = v.rect(s.boxes[g])
+    if !v.sees(r) { return }
+    let z = v.cam.z
+    let key = "g:${b.groups[g].id}"
+    let tone = if b.groups[g].color == "" { 0x64748bff } else { ink_color(b.groups[g].color) }
+    let radius = 6.0*z
+    let picked = a.picked(key)
+    let level: u64 = 0
+    for i in 0..b.nodes.len() { if s.folded[i] is .Some(k) && k == g { level = std.num.max(level,bad[i]) } }
+    // A card behind it: it's a stack.
+    draw_box(mut p,Rect { x:r.x+4.0*z, y:r.y+4.0*z, w:r.w, h:r.h }.grow(-0.5),radius,radius,BODY,fade(tone,0.45),1.0)
+    let edge = if picked { PICK } else if level == 3 { mix(EDGE,BAD,0.7) } else if level == 2 { mix(EDGE,WARN,0.45) } else { mix(EDGE,tone,if a.hot == key { 0.9 } else { 0.6 }) }
+    let head = mix(BODY,tone,0.4)
+    if v.far < 1.0 { paint_group_near(mut p,a,v,b,s,g,level,edge,head) }
+    if v.far == 0.0 { return }
+    draw_box(mut p,r.grow(-0.5),radius,radius,fade(head,v.far),fade(edge,v.far),1.0)
+    paint_title(mut p,b.groups[g].name,r,z,v.far,TEXT)
+}
+
+priv fn paint_group_near(mut p: Pen, a: App, v: View, b: Brain, s: Scene, g: u64, level: u64, edge: u32, head: u32) {
+    let r = v.rect(s.boxes[g])
+    let z = v.cam.z
+    let radius = 6.0*z
+    let picked = a.picked("g:${b.groups[g].id}")
+    draw_box(mut p,r.grow(-0.5),radius,radius,BODY,edge,1.0)
+    draw_box(mut p,Rect { x:r.x+1.0, y:r.y+1.0, w:r.w-2.0, h:30.0*z-1.0 },radius,0.0,head,0,0.0)
+    if picked { draw_box(mut p,r.grow(1.5),radius+1.0,radius+1.0,0,PICK,1.0) }
+    let y = r.y+15.0*z
+    draw_icon(mut p,"folder",r.x+18.5*z,y,13.0*z,ACCENT)
+    let count = "${b.groups[g].nodes.len()}"
+    let w = (text_width(count,10.5,false)+12.0)*z
+    let until = r.right()-12.0*z
+    draw_box(mut p,Rect { x:until-w, y:y-8.0*z, w, h:16.0*z },8.0*z,8.0*z,0x00000040,0,0.0)
+    draw_text(mut p,count,until-w/2.0,y+0.5*z,10.5*z,false,TEXT,1.0,0.0)
+    until -= w+6.0*z
+    if level > 1 { draw_icon(mut p,if level == 3 { "x-circle" } else { "warning" },until-7.0*z,y,14.0*z,level_color(level)); until -= 20.0*z }
+    draw_text(mut p,b.groups[g].name,r.x+31.0*z,y+0.5*z,13.0*z,true,TEXT,0.0,until-r.x-31.0*z)
+    for q in s.ports {
+        if q.group != g { continue }
+        let y = r.y+row_y(q.row).to_f64()*z
+        let x = if q.input { r.x+INSET*z } else { r.right()-INSET*z }
+        paint_socket(mut p,x,y,z,q.ty == "exec",true,if q.ty == "exec" { 0xe8eef5ff } else { q.color },a.hot_pin == pin_key(b.nodes[q.node],q.pin),BODY)
+        draw_text(mut p,q.label,if q.input { x+(LABEL-INSET)*z } else { x-(LABEL-INSET)*z },y+0.5*z,12.0*z,false,if q.ty == "exec" { TEXT } else { DIM },if q.input { 0.0 } else { 2.0 },r.w*0.46)
+    }
+}

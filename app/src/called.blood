@@ -1,0 +1,177 @@
+namespace scope
+
+//! What a node is called when its name comes over a wire. An Identifier node is only its word,
+//! so one wired to an event's Identifier names the event as if it
+//! were typed there. Also the names there are already, to pick from while typing one.
+
+/// The input that names a node.
+priv fn name_pin(n: Node) -> Option<u64> { n.pins.find_index({ p => p.input && p.ty == "identifier" }) }
+
+/// The nodes that only hold a word.
+priv fn is_word(n: Node) -> bool { n.game is "Identifier" | "String" }
+
+/// The node whose word another one is called by, and that word's input: itself when it's typed
+/// there, or nothing when it comes from something that's only known in play.
+priv fn word_of(b: Brain, into: Vec<Vec<u64>>, node: u64) -> Option<(u64, u64)> {
+    let at = node
+    for _ in 0..16 {
+        let n = b.nodes[at]
+        let .Some(j) = (if is_word(n) { n.pins.find_index({ p => p.input && p.ty != "exec" }) } else { name_pin(n) }) else { return .None }
+        let .Some(w) = into[at].find({ w => b.wires[w].into == j }) else { return .Some((at,j)) }
+        at = b.wires[w].from
+        if !is_word(b.nodes[at]) { return .None }
+    }
+    .None
+}
+
+/// Work out what every node is called.
+priv fn call_nodes(mut b: Brain) {
+    let into = links(b).into
+    for i in 0..b.nodes.len() {
+        let name = if word_of(b,into,i) is .Some((at,j)) { b.nodes[at].pins[j].value.clone() } else { "" }
+        b.nodes[i].called = name
+        name_node(mut b.nodes[i],b.id)
+    }
+}
+
+/// The nodes a word goes to, through any others.
+priv fn named_by(b: Brain, l: Links, word: u64) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    let seen: Vec<u64> = [word]
+    let stack: Vec<u64> = [word]
+    while stack.try_pop() is .Some(i) {
+        for w in l.out[i] {
+            let t = b.wires[w].to
+            if seen.contains(t) { continue }
+            seen.push(t)
+            if is_word(b.nodes[t]) { stack.push(t) } else { out.push(t) }
+        }
+    }
+    out
+}
+
+/// Give a node another name, where its name is kept. An Identifier node that others are called by
+/// too stays as it is, and this one's name is typed instead.
+priv fn call_it(mut b: Brain, node: u64, name: str) {
+    let l = links(b)
+    let symbol = b.nodes[node].symbol.clone()
+    if word_of(b,l.into,node) is .Some((at,j)) {
+        if at == node || named_by(b,l,at).all({ i => b.nodes[i].symbol == symbol }) { b.nodes[at].pins[j].value = name.clone(); return }
+    }
+    let .Some(j) = name_pin(b.nodes[node]) else { return }
+    let (id,pin) = (b.nodes[node].id.clone(),b.nodes[node].pins[j].id.clone())
+    b.wires.retain({ w => w.target != id || w.input != pin })
+    b.nodes[node].pins[j].value = name.clone()
+}
+
+// The names there are.
+
+/// A name something in the project has, what that is, its scope, and where it's from.
+priv struct Taken { name: str, what: str, place: str = "", from: str = "", glyph: str, tone: str = "", uses: u64 = 0, fit: u64 = 0 }
+
+/// Things found by name that aren't variables or events.
+priv fn family_of(game: str) -> str {
+    if watch_role(game) != "" { "Stopwatch" }
+    else if game.contains("Trait Set") { "Trait set" }
+    else if game.contains("Global NavMarker") { "Global nav marker" }
+    else if game is "Declare NavMarker" | "Get NavMarker" { "Nav marker" }
+    else { "" }
+}
+
+/// The names that could go in an input, the likeliest first: for an event the events, for a
+/// variable those of its type, for an Identifier node what it's wired to decides.
+priv fn names_for(a: App, node: str, typed: str) -> Vec<Taken> {
+    let b = a.project.brains[a.at]
+    let .Some(i) = b.find(node) else { return [] }
+    // What's being named: the node, or everything an Identifier node is wired to.
+    let named: Vec<u64> = [i]
+    if is_word(b.nodes[i]) { named = named_by(b,links(b),i) }
+    let any = named.is_empty()
+    let event = named.any({ k => b.nodes[k].op is "trigger" | "listen" })
+    let global = named.any({ k => b.nodes[k].op is "trigger" | "listen" && b.nodes[k].def.contains("global") })
+    let types = [ type_of(b.nodes[k]) for k in named if !(b.nodes[k].op is "" | "trigger" | "listen") ]
+    let families = [ family_of(b.nodes[k].game) for k in named ]
+    let out = Vec.new<Taken>()
+    for events in [true,false] {
+        for x in names_of(a.project,if events { "event" } else { "variable" }) {
+            let same = if events { event } else { types.contains(x.ty) }
+            if !any && !same { continue }
+            // A Local name belongs to one brain, so in another it's only a name to copy.
+            let away = x.place == "Local" && !x.uses.is_empty() && !x.uses.any({ u => u.brain == a.at })
+            let kind = events && event && x.uses.any({ u => a.project.brains[u.brain].nodes[u.node].def.contains("global") }) == global
+            out.push(Taken { name:x.name.clone(), what:if events { "Event" } else { words(x.ty.replace("-","_")) }, place:x.place.clone(), from:if away { a.project.brains[x.uses[0].brain].name.clone() } else { x.place.clone() }, glyph:if events { "lightning" } else { "brackets-curly" }, tone:if events { "#25c2a0" } else { hex_text(x.color) }, uses:x.uses.len(), fit:if away { 0 } else if kind || !events { 2 } else { 1 } })
+        }
+    }
+    let seen = Map.new<str,u64>()
+    for g in 0..a.project.brains.len() { for o in a.project.brains[g].nodes {
+        let kind = family_of(o.game)
+        // A nav marker that isn't Global belongs to its brain.
+        if kind == "Nav marker" && g != a.at { continue }
+        if kind == "" || o.called == "" || !any && !families.contains(kind) { continue }
+        if seen.lookup("$kind/${o.called}") is .Some(k) { out[k].uses += 1; continue }
+        seen.insert("$kind/${o.called}",out.len())
+        out.push(Taken { name:o.called.clone(), what:kind.clone(), glyph:if kind == "Stopwatch" { "timer" } else { "tag" }, uses:1 })
+    } }
+    let query = std.text.lower(typed.trim())
+    out.retain({ x => x.name != "" && (query == "" || std.text.lower(x.name).contains(query)) })
+    out.sort_by({ x, y =>
+        let (p,q) = (std.text.lower(x.name),std.text.lower(y.name))
+        std.Ord.cmp((if query != "" && p.starts_with(query) { 0u64 } else { 1u64 },2-x.fit,p,x.what.clone()),(if query != "" && q.starts_with(query) { 0u64 } else { 1u64 },2-y.fit,q,y.what.clone()))
+    })
+    out
+}
+
+/// A variable node's type, as its name in the sidebar has it.
+priv fn type_of(n: Node) -> str {
+    let ty = n.def.clone()
+    for verb in ["declare-","get-","set-","increment-","toggle-","-variable"] { ty = ty.replace(verb,"") }
+    ty
+}
+
+/// What's typed, or everything while it's still the name the input had.
+priv fn looked_for(a: App) -> str { if a.edit.text == a.edit.was { "" } else { a.edit.text.clone() } }
+
+priv fn names_open(a: App) -> bool {
+    if a.edit.kind != "value" || a.edit.key.len() < 3 || a.project.brains.is_empty() { return false }
+    let b = a.project.brains[a.at]
+    let .Some(i) = b.find(a.edit.key[2..a.edit.key.len()].clone()) else { return false }
+    b.nodes[i].pin(a.edit.pin,true) is .Some(j) && b.nodes[i].pins[j].ty == "identifier"
+}
+
+/// The most names shown at once.
+priv const NAMES: u64 = 60
+
+/// The names under the field one is typed in.
+priv fn names_html(a: App, x: f64, y: f64) -> str {
+    if !names_open(a) { return "" }
+    let all = names_for(a,a.edit.key[2..a.edit.key.len()].clone(),looked_for(a))
+    if all.is_empty() { return "" }
+    let left = std.num.clamp(x,8.0,std.num.max(a.w-300.0,8.0))
+    let top = if y > a.h-330.0 { y-344.0 } else { y }
+    let h = "<div class='panel pop menu names' style='left:${px(left)};top:${px(std.num.max(top,8.0))}'><div class='list short'>"
+    for k in 0..std.num.min(all.len(),NAMES) {
+        let n = all[k]
+        h.push(kit.row("name-pick:$k",n.name,kit.Row { glyph:n.glyph.clone(), tone:n.tone.clone(), detail:"${n.what}${if n.from == "" { "" } else { ", ${n.from}" }}", count:"${n.uses}", on:k+1 == a.edit.at }))
+    }
+    if all.len() > NAMES { h.push("<p class='none'>${all.len()-NAMES} more. Type to find them.</p>") }
+    "$h</div></div>"
+}
+
+/// Take a name from the list. A variable node takes its scope as well, or it would be another.
+priv fn pick_name(mut a: App, k: u64) {
+    if !names_open(a) { return }
+    let e = a.edit.clone()
+    let id = e.key[2..e.key.len()].clone()
+    let .Some(n) = names_for(a,id,looked_for(a)).get_cloned(k) else { return }
+    a.edit = Editor {}
+    a.stale = true
+    let .Some(i) = a.project.brains[a.at].find(id) else { return }
+    let before = here(a)
+    unbind(mut a.project.brains[a.at].nodes[i])
+    let variable = !(a.project.brains[a.at].nodes[i].op is "" | "trigger" | "listen")
+    for q in mut a.project.brains[a.at].nodes[i].pins {
+        if q.id == e.pin { q.value = n.name.clone() }
+        if variable && q.ty == "scope" && n.place != "" { q.value = n.place.clone() }
+    }
+    commit(mut a,before,"Set name")
+}

@@ -1,0 +1,58 @@
+namespace scope
+
+//! Halo's known issues, each where a graph meets it and where it doesn't.
+
+test "known issues of menus" {
+    let get = "m get-menu-variable identifier=menu scope=Local\ni get-item-at-index index=2\nm.generic_list > i.generic_list\n"
+    let held = "e on-round-start\nx remove-menu-item\nm get-menu-variable identifier=menu scope=Local\ng get-menu-item-variable identifier=it scope=Local\ne.exec_out > x.exec_in\nm.value > x.menu\ng.value > x.menu_item\ndm declare-menu-variable identifier=menu scope=Local\nd declare-menu-item-variable identifier=it scope=Local\n"
+    let set = "r on-game-start\nn menu-item enabled=true\ns set-menu-item-variable identifier=it scope=Local\nr.exec_out > s.exec_in\nn.menu_item > s.value\n"
+    let one = "e on-round-start\nx remove-menu-item\nm get-menu-variable identifier=menu scope=Local\nn menu-item enabled=true\ndm declare-menu-variable identifier=menu scope=Local\ne.exec_out > x.exec_in\nm.value > x.menu\nn.menu_item > x.menu_item\n"
+    let (index,kept,lost,fresh,open,shut) = provide { std.sys.Host } {(
+        said([get])?,said([held.clone()])?,said(["$held$set"])?,said([one])?,
+        said(["t on-player-trigger-menu"])?,
+        said(["t on-player-trigger-menu\ns show-menu-to-player visible=false\nt.exec_out > s.exec_in"])?
+    )}
+    assert index.contains("warning known-menu-list-index i")
+    assert !kept.contains("identity")
+    assert lost.contains("warning known-menu-item-identity x")
+    assert fresh.contains("warning known-menu-item-copies n") && !fresh.contains("identity")
+    assert open.contains("info known-menu-stays-open t") && !shut.contains("stays-open")
+}
+
+test "known issues of cloned and spawned objects" {
+    let clone = "e on-round-start\no object-reference forge_object=1\nc clone-object position=0,0,0\ns spawn-object\ne.exec_out > c.exec_in\nc.exec_out > s.exec_in\no.object > c.object\n"
+    let copy = "e on-round-start\nc spawn-mode-object position=0,0,0\ns set-object-variable identifier=x scope=Local\nd declare-object-variable identifier=x scope=Local\ne.exec_out > c.exec_in\nc.exec_out > s.exec_in\nc.object_2 > s.value\nk delete-object\ns.exec_out > k.exec_in\ng.value > k.object\n"
+    let (bad,good,same,raw) = provide { std.sys.Host } {(
+        said(["${clone}c.created_object > s.object"])?,said(["${clone}o.object > s.object"])?,
+        said(["${copy}g get-object-variable identifier=x scope=Local"])?,said(["${copy}g get-object-variable-without-refresh identifier=x scope=Local"])?
+    )}
+    assert bad.contains("warning known-clone-no-entry s") && !good.contains("known-clone")
+    assert same.contains("warning known-mode-spawn-refresh c") && !raw.contains("spawn-refresh")
+}
+
+test "a nav marker turned on only as the game starts, and an empty compare" {
+    let mark = "d declare-navmarker identifier=a\ng get-navmarker identifier=a\ns set-nav-marker-enabled enabled=true\ng.out > s.nav_marker\ne.exec_out > s.exec_in\n"
+    let test_ = "e on-round-start\nb branch\nc compare operand_a=1\nc.a_b_2 > b.condition\ne.exec_out > b.exec_in"
+    let (once,each,empty,full) = provide { std.sys.Host } {(
+        said(["e on-game-start\n$mark"])?,said(["e on-round-start\n$mark"])?,said([test_.clone()])?,said([test_.replace("operand_a=1","operand_a=1 operand_b=0")])?
+    )}
+    assert once.contains("warning known-navmarker-round-one s") && !each.contains("round-one")
+    assert empty.contains("error required-input c") && !full.contains("required-input")
+}
+
+test "a string or a team the game doesn't have" {
+    let one = "s string value=Capture\nt team value=Blue"
+    let (some,none) = provide { std.sys.Host } {(said([one.clone()])?,said([one.replace("Capture","Gibberish")])?)}
+    assert some.contains("error value-not-in-game t") && !some.contains("value-not-in-game s")
+    assert none.contains("error value-not-in-game s")
+}
+
+test "an Object Reference with no object is said, where something uses it" {
+    let use = "e on-round-start\no object-reference entryid=ID\nd delete-object\ne.exec_out > d.exec_in\no.object > d.object"
+    let none = provide { std.sys.Host } { said([use.replace("ID","65535")])? }
+    let first = provide { std.sys.Host } { said([use.replace("ID","0")])? }
+    assert none.contains("warning no-object-selected o") && first.contains("warning first-object-selected o") && !first.contains("no-object")
+    let set = provide { std.sys.Host } { said([use.replace("ID","412")])? }
+    let loose = provide { std.sys.Host } { said(["o object-reference entryid=0"])? }
+    assert !set.contains("-selected") && !loose.contains("-selected")
+}

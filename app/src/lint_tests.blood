@@ -1,0 +1,225 @@
+namespace scope
+
+//! Each rule on the smallest graph that breaks it, and on its nearest neighbour that doesn't.
+
+/// A brain in a line each: `id type pin=value …`, then `from.pin > to.pin`.
+priv fn graph(text: str) -> str {
+    let nodes = Vec.new<str>()
+    let edges = Vec.new<str>()
+    for line in text.lines() {
+        let words = [w.clone() for w in line.trim().split(" ") if w != ""]
+        if words.len() == 3 && words[1] == ">" {
+            let from = words[0].split(".")
+            let to = words[2].split(".")
+            edges.push("{\"from\":{\"node\":\"${from[0]}\",\"pin\":\"${from[1]}\"},\"to\":{\"node\":\"${to[0]}\",\"pin\":\"${to[1]}\"}}")
+        } else if words.len() >= 2 {
+            let values = [("\"${w.split("=")[0]}\":\"${w.split("=")[1]}\"").clone() for w in words.slice(2,words.len())]
+            nodes.push("{\"id\":\"${words[0]}\",\"defId\":\"${words[1]}\",\"x\":0,\"y\":0,\"values\":{${std.text.join(values,",")}}}")
+        }
+    }
+    "\"nodes\":[${std.text.join(nodes,",")}],\"edges\":[${std.text.join(edges,",")}]"
+}
+
+/// What the linter says of these brains: `level code node` each, the brains in order.
+priv fn said(brains: Vec<str>) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    let out = ""
+    for x in problems(brains)? {
+        // Messages are Simplified Technical English: whole sentences and no contractions.
+        assert x.message.ends_with(".") && !x.message.contains("n't") && x.message.len() < 260
+        out.push("${x.level} ${x.code} ${x.node}\n")
+    }
+    out
+}
+
+priv fn problems(brains: Vec<str>) -> Vec<Issue> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    let p = project_of(brains)?
+    let out = Vec.new<Issue>()
+    for b in p.brains { for x in b.issues { out.push(x.clone()) } }
+    out
+}
+
+priv fn project_of(brains: Vec<str>) -> Project needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    let c = open_catalog(build_catalog()?)
+    let parts = Vec.new<str>()
+    for i in 0..brains.len() { parts.push("{\"id\":\"b$i\",\"name\":\"Brain $i\",\"kind\":\"mode\",${graph(brains[i])}}") }
+    load(std.bytes.of_str("{\"name\":\"t\",\"graphs\":[${std.text.join(parts,",")}]}"),c)?
+}
+
+test "a variable nobody fills stops Add, and one with an Initial Value doesn't" {
+    let read = "e on-round-start\np print-number-to-killfeed\ng get-number-variable identifier=kills scope=Local\na add operand_b=1\ne.exec_out > p.exec_in\ng.value > a.operand_a\na.result > p.number\n"
+    let (empty,filled,late,first) = provide { std.sys.Host } {(
+        said(["d declare-number-variable identifier=kills scope=Local\n$read"])?,
+        said(["d declare-number-variable identifier=kills scope=Local initial_value=0\n$read"])?,
+        said(["d declare-number-variable identifier=kills scope=Local\n${read}k on-player-killed\ns set-number-variable identifier=kills scope=Local value=1\nk.exec_out > s.exec_in\n"])?,
+        said(["d declare-number-variable identifier=kills scope=Local\n${read}r on-round-start\ns set-number-variable identifier=kills scope=Local value=1\nr.exec_out > s.exec_in\n"])?
+    )}
+    assert empty.contains("error stops-on-nothing a")
+    assert empty.contains("warning variable-never-set d")
+    assert filled == ""
+    assert late == "warning can-stop-on-nothing a\n"
+    // Set as each round starts: it's there for the rest of play.
+    assert first == ""
+}
+
+test "a data node nobody reads never runs, so it can't stop anything" {
+    let s = provide { std.sys.Host } { said(["d declare-number-variable identifier=kills scope=Local\ng get-number-variable identifier=kills scope=Local\na add operand_b=1\ng.value > a.operand_a"])? }
+    assert !s.contains("stops-on-nothing")
+}
+
+test "a cast is trusted once a Branch has looked at it" {
+    let start = "e on-round-start\ni get-item-at-index index=1\nc cast-to-number\na add operand_b=1\np print-number-to-killfeed\ni.generic_item > c.generic_item\nc.number > a.operand_a\na.result > p.number\n"
+    let (bare,checked) = provide { std.sys.Host } {(
+        said(["${start}e.exec_out > p.exec_in"])?,
+        said(["${start}b branch\ne.exec_out > b.exec_in\nc.cast_succeeded > b.condition\nb.if_true > p.exec_in"])?
+    )}
+    assert bare.contains("warning can-stop-on-nothing a")
+    assert !checked.contains("can-stop-on-nothing")
+}
+
+test "Increment leaves an unset variable alone" {
+    let up = "e on-player-killed\ni increment-number-variable identifier=kills scope=Local increment=1\ng get-number-variable identifier=kills scope=Local\np print-number-to-killfeed\ne.exec_out > i.exec_in\ni.exec_out > p.exec_in\ng.value > p.number\n"
+    let (empty,filled) = provide { std.sys.Host } {(
+        said(["d declare-number-variable identifier=kills scope=Local\n$up"])?,
+        said(["d declare-number-variable identifier=kills scope=Local initial_value=0\n$up"])?
+    )}
+    assert empty.contains("error known-bump-nothing i")
+    assert filled == ""
+}
+
+test "Local variables belong to one brain" {
+    let reads = "e on-round-start\np print-number-to-killfeed\ng get-number-variable identifier=n scope=SCOPE\ne.exec_out > p.exec_in\ng.value > p.number"
+    let (local,shared,missing) = provide { std.sys.Host } {(
+        said(["d declare-number-variable identifier=n scope=Local initial_value=1",reads.replace("SCOPE","Local")])?,
+        said(["d declare-number-variable identifier=n scope=Global initial_value=1",reads.replace("SCOPE","Global")])?,
+        said([reads.replace("SCOPE","Global")])?
+    )}
+    assert local.contains("error variable-scope-mismatch g")
+    assert shared == ""
+    assert missing == "error variable-not-declared g\n"
+}
+
+test "a trigger needs an event of its own kind" {
+    let fire = "e on-round-start\nt KIND identifier=go\ne.exec_out > t.exec_in"
+    let hear = "l KIND identifier=go\np print-number-to-killfeed number=1\nl.exec_out > p.exec_in"
+    let (own,other,mixed,same) = provide { std.sys.Host } {(
+        said(["${fire.replace("KIND","trigger-custom-event")}\n${hear.replace("KIND","on-custom-event")}"])?,
+        said([fire.replace("KIND","trigger-custom-event"),hear.replace("KIND","on-custom-event")])?,
+        said([fire.replace("KIND","trigger-custom-event-global"),hear.replace("KIND","on-custom-event-global-async")])?,
+        said([fire.replace("KIND","trigger-custom-event-global-async"),hear.replace("KIND","on-custom-event-global-async")])?
+    )}
+    assert own == ""
+    assert other.contains("error custom-event-no-listener t")
+    assert mixed.contains("error custom-event-other-kind t")
+    assert same == ""
+    let told = provide { std.sys.Host } { problems([fire.replace("KIND","trigger-custom-event-global"),hear.replace("KIND","on-custom-event-global-async")])? }
+    assert told.any({ x => x.message == "The trigger is Global, but the event is Global Async. The event does not run. Fix: Replace this node with \"Trigger Custom Event, Global Async\"." })
+}
+
+test "an event that triggers itself needs a Wait or a Branch" {
+    let ring = "l on-custom-event identifier=go\nt trigger-custom-event identifier=go\n"
+    let (bare,waits) = provide { std.sys.Host } {(
+        said(["${ring}l.exec_out > t.exec_in"])?,
+        said(["${ring}w wait-for-n-seconds seconds=1\nl.exec_out > w.exec_in\nw.exec_out > t.exec_in"])?
+    )}
+    assert bare.contains("error event-calls-itself t")
+    assert !waits.contains("event-calls-itself")
+}
+
+test "a value no trigger sends is empty at the event" {
+    let l = "l on-custom-event identifier=go\np print-number-to-killfeed\nl.exec_out > p.exec_in\nl.number > p.number\ne on-round-start\n"
+    let (none,sent) = provide { std.sys.Host } {(
+        said(["${l}t trigger-custom-event identifier=go\ne.exec_out > t.exec_in"])?,
+        said(["${l}t trigger-custom-event identifier=go number=2\ne.exec_out > t.exec_in"])?
+    )}
+    assert none == "warning event-value-never-sent l\n"
+    assert sent == ""
+}
+
+test "data from another event's string" {
+    let start = "k on-player-killed\ns on-player-spawned\np print-player-to-killfeed\ng on-custom-event identifier=a\nh on-custom-event identifier=b\n"
+    let (other,custom,own) = provide { std.sys.Host } {(
+        said(["${start}s.exec_out > p.exec_in\nk.killed_player > p.player"])?,
+        said(["${start}g.exec_out > p.exec_in\nh.object > p.player"])?,
+        said(["${start}k.exec_out > p.exec_in\nk.killed_player > p.player"])?
+    )}
+    assert other.contains("error data-out-of-scope p")
+    assert custom.contains("error data-from-other-event p")
+    assert !own.contains("error")
+}
+
+test "the current item ends with its loop" {
+    let start = "e on-round-start\na get-all-players\nf for-each-object\np print-player-to-killfeed\ne.exec_out > f.exec_in\na.players > f.objects\nf.current_object > p.player\n"
+    let (inside,after) = provide { std.sys.Host } {(
+        said(["${start}f.execute_per_object > p.exec_in"])?,
+        said(["${start}f.on_completion > p.exec_in"])?
+    )}
+    assert inside == ""
+    assert after == "error loop-value-after-loop p\n"
+}
+
+test "what Forge won't build" {
+    let (loose,empty,into,two) = provide { std.sys.Host } {(
+        said(["w wait-for-n-seconds seconds=1\np print-number-to-killfeed number=1\nw.exec_out > p.exec_in"])?,
+        said(["e on-round-start\nw wait-for-n-seconds\ne.exec_out > w.exec_in"])?,
+        said(["d declare-number-variable identifier=n scope=Local initial_value=1\ng get-number-variable identifier=n scope=Local\ne every-n-seconds\np print-number-to-killfeed number=1\ng.value > e.seconds\ne.exec_out > p.exec_in"])?,
+        said(["a on-round-start\nb on-player-killed\np print-number-to-killfeed number=1\na.exec_out > p.exec_in\nb.exec_out > p.exec_in"])?
+    )}
+    // Only the head of a loose string is at fault.
+    assert loose == "error exec-not-connected w\n"
+    assert empty == "error required-input w\n"
+    assert into.contains("error variable-into-event e")
+    assert two.contains("error multiple-inputs p")
+}
+
+test "until-death traits on a player who may be dead" {
+    let start = "t declare-trait-set identifier=fast\na apply-player-trait-set-until-death identifier=fast\np print-number-to-killfeed number=1\na.exec_out > p.exec_in\n"
+    let (killed,spawned,checked) = provide { std.sys.Host } {(
+        said(["${start}k on-player-killed\nk.exec_out > a.exec_in\nk.killed_player > a.player"])?,
+        said(["${start}k on-player-spawned\nk.exec_out > a.exec_in\nk.player > a.player"])?,
+        said(["${start}k on-player-killed\nb branch\nd get-is-dead\nk.exec_out > b.exec_in\nk.killed_player > d.object\nd.is_dead > b.condition\nb.if_false > a.exec_in\nk.killed_player > a.player"])?
+    )}
+    assert killed.contains("warning known-trait-until-death-halts a")
+    assert !spawned.contains("known-trait")
+    assert !checked.contains("known-trait")
+}
+
+test "lists count from 1" {
+    let start = "e on-round-start\na get-all-players\np print-player-to-killfeed\ne.exec_out > p.exec_in\na.players > o.object_list\no.object > p.player\n"
+    let (zero,one,rolled) = provide { std.sys.Host } {(
+        said(["${start}o get-object-at-index index=0"])?,
+        said(["${start}o get-object-at-index index=1"])?,
+        said(["${start}o get-object-at-index\nr random min=0 max=3\nr.result > o.index"])?
+    )}
+    assert zero == "error index-from-one o\n"
+    assert one == ""
+    assert rolled == "warning index-from-one o\n"
+}
+
+test "Combine Object Lists adds to list A's own variable" {
+    let start = "d declare-object-list-variable identifier=team scope=Local\ng get-object-list-variable identifier=team scope=Local\na get-all-players\nc combine-object-lists combine_to_first_list=FIRST\ne on-round-start\ns set-object-list-variable identifier=INTO scope=Local\nx declare-object-list-variable identifier=other scope=Local\ng.value > c.object_list\na.players > c.object_list_2\nc.combined_list > s.value\ne.exec_out > s.exec_in"
+    let (elsewhere_,back,off) = provide { std.sys.Host } {(
+        said([start.replace("FIRST","true").replace("INTO","other")])?,
+        said([start.replace("FIRST","true").replace("INTO","team")])?,
+        said([start.replace("FIRST","false").replace("INTO","other")])?
+    )}
+    assert elsewhere_.contains("warning known-combine-in-place c")
+    assert !back.contains("known-combine")
+    assert !off.contains("known-combine")
+}
+
+test "nav markers are found by name, and start hidden" {
+    let (lost,hidden) = provide { std.sys.Host } {(
+        said(["e on-round-start\ng get-navmarker identifier=goal\ns set-nav-marker-enabled enabled=true\ne.exec_out > s.exec_in\ng.out > s.nav_marker"])?,
+        said(["d declare-navmarker identifier=goal"])?
+    )}
+    assert lost.contains("error marker-not-declared g")
+    assert hidden.contains("warning marker-never-shown d")
+}
+
+test "every input listed as stopping a script is a real one" {
+    let c = provide { std.sys.Host } { open_catalog(build_catalog()?) }
+    for (game,pins) in stops_list() {
+        let known = c.defs.find_index({ d => d.game == game && pins.all({ name => d.pins.any({ q => q.input && joined(q.game) == joined(name) }) }) })
+        assert known.is_some()
+    }
+}

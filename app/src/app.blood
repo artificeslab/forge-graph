@@ -1,0 +1,358 @@
+namespace scope
+
+//! The whole app as one value. `step` in `input.blood` turns an event into the next one.
+
+@derive(bind.Pack, std.Copy)
+pub struct Camera {
+    x: f64 = 0.0
+    y: f64 = 0.0
+    z: f64 = 1.0
+}
+
+/// What the pointer is in the middle of.
+@derive(bind.Pack)
+pub struct Drag {
+    /// "", press, pan, box, move, wire, resize, ink, erase, cut, tie or map.
+    kind: str = ""
+    /// Where it began, on the screen and in the graph.
+    sx: f64 = 0.0
+    sy: f64 = 0.0
+    x: f64 = 0.0
+    y: f64 = 0.0
+    moved: bool = false
+    /// The thing it began on.
+    key: str = ""
+    node: str = ""
+    pin: str = ""
+    input: bool = false
+    points: Vec<i64> = []
+    /// What was selected before a box.
+    before: Vec<str> = []
+    /// Collapse to this one thing if it turns out to be a click.
+    only: bool = false
+}
+
+@derive(bind.Pack)
+pub struct Menu {
+    /// "", node, wire, canvas, frame, group, mark, tie, brain, file.
+    kind: str = ""
+    x: f64 = 0.0
+    y: f64 = 0.0
+    /// The row it's for, when it's a list's.
+    key: str = ""
+}
+
+@derive(bind.Pack)
+pub struct Finder {
+    open: bool = false
+    x: f64 = 0.0
+    y: f64 = 0.0
+    query: str = ""
+    at: u64 = 0
+    /// A wire waiting for the node that's picked.
+    node: str = ""
+    pin: str = ""
+    input: bool = false
+}
+
+/// The one field being typed in on the canvas.
+@derive(bind.Pack)
+pub struct Editor {
+    /// "", value, choice, note, title, frame, group, mark, comment, and in the sidebar
+    /// brain, name or start.
+    kind: str = ""
+    key: str = ""
+    pin: str = ""
+    text: str = ""
+    /// What the input had, and the place in the list of names: 0 is none, so what's typed.
+    was: str = ""
+    at: u64 = 0
+    /// The part of a long list that's open: its number, or none.
+    shelf: str = ""
+}
+
+@derive(bind.Pack, std.Json)
+pub struct Peer {
+    id: str
+    /// The same in every tab of one browser, so the server knows them next time. It isn't told
+    /// to the others.
+    who: str = ""
+    name: str = ""
+    color: str = "blue"
+    brain: str = ""
+    x: i64 = 0
+    y: i64 = 0
+    pick: Vec<str> = []
+    /// A model reading the review, not a person.
+    model: bool = false
+}
+
+/// A shared project this browser has opened.
+@derive(std.Json, bind.Pack)
+pub struct Visit {
+    id: str
+    name: str = ""
+    at: u64 = 0
+}
+
+/// A finished change and what takes it back.
+@derive(bind.Pack)
+pub struct Step {
+    label: str
+    brain: str
+    forward: Vec<Change>
+    back: Vec<Change>
+}
+
+@derive(bind.Pack)
+pub struct App {
+    project: Project
+    at: u64 = 0
+    cameras: Vec<Camera> = []
+    fitted: Vec<bool> = []
+    w: f64 = 1280.0
+    h: f64 = 800.0
+    mx: f64 = 0.0
+    my: f64 = 0.0
+    tool: str = "select"
+    brush: Brush
+    sel: Vec<str> = []
+    hot: str = ""
+    hot_pin: str = ""
+    drag: Drag
+    motion: Motion
+    /// The zoom under which a node is only its title.
+    far_at: f64 = 0.5
+    /// Which colours nodes have: plain or halo (look.blood).
+    colors: str = "plain"
+    /// The project when the drag began, so each move starts from it.
+    base: Vec<u8> = []
+    space: bool = false
+    menu: Menu
+    finder: Finder
+    edit: Editor
+    /// The sidebar's open tab, or "" when it's folded.
+    panel: str = "issues"
+    side: Side
+    dialog: str = ""
+    find: str = ""
+    /// "", up, down or path.
+    trace: str = ""
+    recent: Vec<str> = []
+    undo: Vec<Step> = []
+    redo: Vec<Step> = []
+    clip: str = ""
+    pastes: i64 = 0
+    // Reviewing together.
+    room: str = ""
+    rev: u64 = 0
+    outbox: Vec<Change> = []
+    /// Sent, but not yet answered.
+    sending: Vec<Change> = []
+    /// The others' changes, held back until a drag ends.
+    waiting: Vec<Change> = []
+    offered: Vec<Change> = []
+    /// A beat is on its way, when the last one left and where it said I was.
+    flying: bool = false
+    beaten: u64 = 0
+    told: str = ""
+    /// Something was missed, so ask for it.
+    behind: bool = false
+    /// Everyone who has been in this project, and the projects this browser has been in.
+    people: Vec<Person> = []
+    visited: Vec<Visit> = []
+    me: Peer
+    peers: Vec<Peer> = []
+    seed: u64 = 1
+    now: u64 = 0
+    host: str = ""
+    toast: str = ""
+    busy: str = ""
+    question: str = ""
+    /// The server has a model to ask, and the comment it is to answer once that has arrived.
+    model: bool = false
+    to_ask: str = ""
+    reach: str = "path"
+    reply: str = ""
+    /// The panels need drawing again, not only the canvas.
+    stale: bool = true
+    /// Only the view moved, so only what follows it does.
+    turned: bool = false
+    /// The project has changed since the page last stored it.
+    unsaved: bool = true
+    /// The Waypoint link this came from.
+    source: str = ""
+    acts: Vec<str> = []
+}
+
+pub fn App.fresh(seed: u64) -> App {
+    let a = App { project:Project {}, drag:Drag {}, motion:Motion { zoom:Drift {} }, brush:Brush {}, side:Side {}, menu:Menu {}, finder:Finder {}, edit:Editor {}, me:Peer { id:"" }, seed }
+    a.me = Peer { id:new_id(mut a,"p"), name:"", color:INKS[(seed%6)].clone() }
+    a
+}
+
+priv const INKS: [str; 6] = ["blue","green","violet","amber","red","white"]
+/// What things can be coloured. People only get the first six, which are easy to tell apart.
+priv const COLORS: [str; 10] = ["white","gray","red","orange","amber","green","cyan","blue","violet","pink"]
+
+pub fn ink_color(name: str) -> u32 {
+    match name {
+        "blue" => 0x4da3ffff
+        "green" => 0x3ecf8eff
+        "violet" => 0xa78bfaff
+        "amber" => 0xf5b83dff
+        "red" => 0xff6b6bff
+        "white" => 0xe6edf5ff
+        "gray" => 0x8493a6ff
+        "orange" => 0xff8f5cff
+        "cyan" => 0x34d1e8ff
+        "pink" => 0xf47fbcff
+        _ => if name.len() == 7 { hex_color(name) } else { 0x4da3ffff }
+    }
+}
+
+/// An id nobody else will make: a mixed counter, seeded by the browser.
+priv fn new_id(mut a: App, kind: str) -> str {
+    a.seed = a.seed.wrapping_add(1)
+    let bits = std.hash.xxh64("${a.seed}/${a.now}/${a.me.id}",a.seed)
+    "${kind}_${std.text.fmt_hex_u64(bits,12)}"
+}
+
+pub fn App.camera(a: App) -> Camera { a.cameras.get_cloned(a.at) ?? Camera {} }
+pub fn App.gx(a: App, x: f64) -> f64 { let c = a.camera(); c.x + x/c.z }
+pub fn App.gy(a: App, y: f64) -> f64 { let c = a.camera(); c.y + y/c.z }
+
+pub fn App.picked(a: App, key: str) -> bool { a.sel.contains(key) }
+
+/// The selected nodes, by number.
+pub fn App.chosen(a: App) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    if a.project.brains.is_empty() { return out }
+    for i in 0..a.project.brains[a.at].nodes.len() {
+        if a.sel.contains("n:${a.project.brains[a.at].nodes[i].id}") { out.push(i) }
+    }
+    out
+}
+
+priv fn say(mut a: App, text: str) { a.toast = text.clone(); a.stale = true; ask(mut a,"toast","") }
+
+/// Ask the page for something only it can do. Extra fields are already JSON.
+priv fn ask(mut a: App, act: str, extra: str) {
+    a.acts.push("{\"do\":${std.json.encode(act)}${if extra == "" { "" } else { ",$extra" }}}")
+}
+
+/// Put a project on the canvas.
+pub fn open_project(mut a: App, move p: Project) {
+    a.project = move p
+    a.unsaved = true
+    a.at = 0
+    a.cameras = [Camera {} for b in a.project.brains]
+    a.fitted = [false for b in a.project.brains]
+    a.sel.clear()
+    a.undo.clear()
+    a.redo.clear()
+    a.drag = Drag {}
+    a.menu = Menu {}
+    a.finder = Finder {}
+    a.edit = Editor {}
+    a.dialog = ""
+    a.trace = ""
+    a.find = ""
+    a.busy = ""
+    a.stale = true
+    let most: u64 = 0
+    for i in 0..a.project.brains.len() {
+        if a.project.brains[i].nodes.len() > most { most = a.project.brains[i].nodes.len(); a.at = i; break }
+    }
+    look_first(mut a)
+}
+
+pub fn go_to_brain(mut a: App, at: u64) {
+    if at >= a.project.brains.len() { return }
+    if a.at != at {
+        a.at = at
+        a.sel.clear()
+        a.trace = ""
+        a.edit = Editor {}
+    }
+    a.stale = true
+    look_first(mut a)
+}
+
+// Changing the document. Every edit goes through `commit`, so all of it can be undone and
+// all of it reaches the others.
+
+priv fn hold(mut a: App) {
+    a.base = Vec.new<u8>()
+    a.project.brains[a.at].pack(mut a.base.items)
+}
+
+priv fn unpack_brain(bytes: [u8]) -> Brain fails { std.Malformed, bind.TooLarge } {
+    let r = bind.reader(bytes)?
+    let b: Brain = bind.Pack.unpack(bytes,mut r)?
+    b
+}
+
+/// The brain as it was when the drag began.
+priv fn rewind(mut a: App) {
+    if a.base.is_empty() { return }
+    if (try unpack_brain(a.base)).ok() is .Some(b) { a.project.brains[a.at] = b }
+}
+
+/// Finish an edit made straight to the current brain since `before`.
+priv fn commit(mut a: App, before: Map<str,str>, label: str) {
+    let after = contents_of(a.project.brains[a.at])
+    let id = a.project.brains[a.at].id.clone()
+    let forward = difference(before,after,id)
+    if forward.any({ x => !is_only_drawn(x.key,before.lookup(x.key) ?? "",x.value) }) {
+        settle(mut a.project.brains[a.at])
+        check_project(mut a.project)
+    }
+    finish_step(mut a,move forward,difference(after,before,id),label)
+}
+
+/// Keep an edit so it can be undone, and send it to the others.
+priv fn finish_step(mut a: App, move forward: Vec<Change>, move back: Vec<Change>, label: str) {
+    a.stale = true
+    if forward.is_empty() { return }
+    a.unsaved = true
+    let step = Step { label:label.clone(), brain:a.project.brains[a.at].id.clone(), forward:forward.clone(), back }
+    if a.room != "" { a.outbox.append_move(move forward) }
+    a.undo.push(move step)
+    if a.undo.len() > 200 { a.undo.drop_front(1) }
+    a.redo.clear()
+}
+
+/// Finish a drag: what changed since `hold`.
+priv fn commit_drag(mut a: App, label: str) {
+    let .Some(b) = (try unpack_brain(a.base)).ok() else { return }
+    a.base.clear()
+    commit(mut a,contents_of(b),label)
+}
+
+priv fn replay(mut a: App, changes: Vec<Change>, brain: str, c: Catalog) {
+    make_changes(mut a.project,changes,c)
+    a.unsaved = true
+    if a.room != "" { a.outbox.append_cloned(changes) }
+    if a.project.brains.find_index({ b => b.id == brain }) is .Some(i) { if i != a.at { go_to_brain(mut a,i) } }
+    keep_real(mut a)
+    a.stale = true
+}
+
+priv fn undo(mut a: App, c: Catalog) {
+    let .Some(step) = a.undo.try_pop() else { return }
+    replay(mut a,step.back,step.brain,c)
+    a.redo.push(step)
+}
+
+priv fn redo(mut a: App, c: Catalog) {
+    let .Some(step) = a.redo.try_pop() else { return }
+    replay(mut a,step.forward,step.brain,c)
+    a.undo.push(step)
+}
+
+/// Drop selected things that no longer exist.
+priv fn keep_real(mut a: App) {
+    let here = contents_of(a.project.brains[a.at])
+    a.sel.retain({ k => here.contains(k) })
+}

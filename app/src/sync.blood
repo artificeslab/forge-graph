@@ -1,0 +1,206 @@
+namespace scope
+
+//! Working together. A beat sends what changed here, with where this person is, and brings back
+//! what was missed. The server tells everyone else at once. The last change to a thing wins.
+
+@derive(std.Json)
+pub struct Beat {
+    op: str = "sync"
+    room: str
+    since: u64 = 0
+    me: Peer
+    changes: Vec<Change> = []
+}
+
+/// Someone who has been in this project, kept after they leave.
+@derive(std.Json, bind.Pack)
+pub struct Person {
+    name: str
+    color: str = "blue"
+    seen: u64 = 0
+}
+
+@derive(std.Json)
+pub struct Reply {
+    rev: u64 = 0
+    changes: Vec<Change> = []
+    /// Changes a model made: applied the same, and undone from here if they were wrong.
+    model: Vec<Change> = []
+    peers: Vec<Peer> = []
+    people: Vec<Person> = []
+}
+
+/// What the server tells everyone in a room as it happens. `from` is the revision the changes
+/// follow: a page that isn't there has missed something, and asks.
+@derive(std.Json)
+pub struct News {
+    from: u64 = 0
+    rev: u64 = 0
+    by: str = ""
+    model: bool = false
+    changes: Vec<Change> = []
+    /// Who moved, picked something or came in.
+    peers: Vec<Peer> = []
+    gone: str = ""
+    people: Vec<Person> = []
+}
+
+/// The least time between two beats.
+priv const BEAT_MS: u64 = 60
+
+/// Where this person is, to see whether the others know it.
+priv fn where_i_am(a: App) -> str { "${a.at}/${a.mx}/${a.my}/${a.camera().z}/${a.me.name}/${std.text.join(a.sel," ")}" }
+
+priv fn beat(mut a: App) {
+    if a.room == "" || a.flying { return }
+    let me = a.me.clone()
+    if !a.project.brains.is_empty() { me.brain = a.project.brains[a.at].id.clone() }
+    me.x = a.gx(a.mx).to_i64()
+    me.y = a.gy(a.my).to_i64()
+    me.pick = if a.sel.len() > 60 { a.sel[0..60].to_vec() } else { a.sel.clone() }
+    a.sending.append_move(std.mem.replace(mut a.outbox,Vec.new<Change>()))
+    a.flying = true
+    a.behind = false
+    a.beaten = a.now
+    a.told = where_i_am(a)
+    let body = std.json.encode(Beat { room:a.room.clone(), since:a.rev, me, changes:a.sending.clone() })
+    ask(mut a,"sync","\"body\":$body")
+}
+
+/// Beat if there's something to say: at once when it's a change, and only while someone else is
+/// here to see it when it's where I am.
+priv fn stir(mut a: App, c: Catalog) {
+    if a.room == "" { return }
+    if !a.waiting.is_empty() || !a.offered.is_empty() { take_waiting(mut a,c) }
+    if a.flying || (a.outbox.is_empty() && !a.behind && (a.peers.is_empty() || a.told == where_i_am(a))) { return }
+    if a.now >= a.beaten+BEAT_MS { beat(mut a) } else { ask(mut a,"beat","\"after\":$BEAT_MS") }
+}
+
+/// The server's answer to a beat.
+priv fn heard(mut a: App, c: Catalog, text: str) {
+    a.flying = false
+    if a.room == "" { return }
+    let .Some(r) = (try std.json.decode<Reply>(text)).ok() else { return }
+    a.sending.clear()
+    if a.to_ask != "" && !a.outbox.any({ o => o.key.ends_with(a.to_ask) }) { ask(mut a,"answer","\"comment\":${std.json.encode(a.to_ask)}"); a.to_ask = "" }
+    if a.peers.len() != r.peers.len() { a.stale = true }
+    a.peers = r.peers
+    if !r.people.is_empty() { a.people = r.people; a.stale = true }
+    // Older than what has been told since, which had all of it.
+    if r.rev <= a.rev { return }
+    a.rev = r.rev
+    a.waiting.append_cloned(r.changes)
+    a.offered.append_cloned(r.model)
+    take_waiting(mut a,c)
+}
+
+/// Ask the server's model: the question is a comment on what's picked, and its answer a reply.
+priv fn ask_here(mut a: App) {
+    if a.question.trim() == "" || a.project.brains.is_empty() { return }
+    let picked = a.chosen()
+    let b = a.project.brains[a.at]
+    let key = if picked.is_empty() { "" } else { "n:${b.nodes[picked[0]].id}" }
+    a.finder.x = a.gx(side_room(a)+(a.w-side_room(a))*0.4)
+    a.finder.y = a.gy(a.h*0.4)
+    a.edit = Editor { kind:"comment", key }
+    post_comment(mut a,a.question.clone())
+    let all = a.project.brains[a.at].comments
+    if all.is_empty() { return }
+    a.to_ask = all[all.len()-1].id.clone()
+    a.sel = ["c:${a.to_ask}"]
+    a.question = ""
+    a.dialog = ""
+    a.behind = true
+}
+
+/// What the server tells without being asked.
+priv fn told(mut a: App, c: Catalog, text: str) {
+    if a.room == "" { return }
+    let .Some(n) = (try std.json.decode<News>(text)).ok() else { return }
+    let had = a.peers.len()
+    if n.gone != "" { a.peers.retain({ q => q.id != n.gone }) }
+    for q in n.peers {
+        if q.id == a.me.id { continue }
+        let at = a.peers.find_index({ o => o.id == q.id })
+        if at is .Some(i) { if a.peers[i].name != q.name { a.stale = true }; a.peers[i] = q.clone() } else { a.peers.push(q.clone()) }
+    }
+    if had != a.peers.len() { a.stale = true }
+    if !n.people.is_empty() { a.people = n.people; a.stale = true }
+    if n.rev <= a.rev { return }
+    if n.from != a.rev { a.behind = true; return }
+    a.rev = n.rev
+    // Mine arrived, so anything told from here on is newer.
+    if n.by == a.me.id { a.sending.clear(); return }
+    if n.model { a.offered.append_cloned(n.changes) } else { a.waiting.append_cloned(n.changes) }
+    take_waiting(mut a,c)
+}
+
+priv fn take_waiting(mut a: App, c: Catalog) {
+    if a.drag.kind != "" { return }
+    take_offered(mut a,c)
+    if a.waiting.is_empty() { return }
+    let all = std.mem.replace(mut a.waiting,Vec.new<Change>())
+    // What I've changed since is newer than what was sent before it.
+    all.retain({ w => !a.outbox.any({ o => o.brain == w.brain && o.key == w.key }) && !a.sending.any({ o => o.brain == w.brain && o.key == w.key }) })
+    if all.is_empty() { return }
+    make_changes(mut a.project,all,c)
+    keep_real(mut a)
+    a.stale = true
+}
+
+/// Now in a room, having made it or opened its link.
+priv fn enter(mut a: App, room: str) {
+    a.room = room.clone()
+    a.rev = 0
+    a.busy = ""
+    a.peers.clear()
+    a.outbox.clear()
+    a.sending.clear()
+    a.waiting.clear()
+    a.people.clear()
+    a.flying = false
+    a.stale = true
+    a.visited.retain({ v => v.id != room })
+    let been = std.mem.replace(mut a.visited,[Visit { id:room.clone(), name:a.project.name.clone(), at:a.now }])
+    a.visited.append_move(been)
+    a.visited.truncate(8)
+    ask(mut a,"remember","\"visited\":${std.json.encode(std.json.encode(a.visited))}")
+    beat(mut a)
+}
+
+priv fn leave(mut a: App) {
+    if a.room == "" { return }
+    a.room = ""
+    a.unsaved = true
+    a.peers.clear()
+    a.people.clear()
+    a.flying = false
+    a.dialog = ""
+    a.stale = true
+    ask(mut a,"left","")
+}
+
+/// A model's edit is a step here too, so anyone can take it back.
+priv fn take_offered(mut a: App, c: Catalog) {
+    if a.offered.is_empty() { return }
+    let all = std.mem.replace(mut a.offered,Vec.new<Change>())
+    let was = [contents_of(b) for b in a.project.brains]
+    make_changes(mut a.project,all,c)
+    let edits: u64 = 0
+    for g in 0..a.project.brains.len() {
+        let now = contents_of(a.project.brains[g])
+        let id = a.project.brains[g].id.clone()
+        let forward = difference(was[g],now,id)
+        let back = difference(now,was[g],id)
+        // Undoing the edit leaves what the model said about it.
+        forward.retain({ x => !x.key.starts_with("c:") })
+        back.retain({ x => !x.key.starts_with("c:") })
+        if forward.is_empty() { continue }
+        edits += forward.len()
+        a.undo.push(Step { label:"the model's edit", brain:id.clone(), forward:move forward, back })
+        a.redo.clear()
+    }
+    if edits > 0 { say(mut a,"The model changed ${if edits == 1 { "1 thing" } else { "$edits things" }}") }
+    keep_real(mut a)
+    a.stale = true
+}

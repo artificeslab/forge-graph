@@ -1,0 +1,183 @@
+namespace scope
+
+//! A finding in a few words, and the nodes it leads to. The whole explanation is its message.
+
+/// A kind of problem in a few words. The linter's rules are in lint.blood.
+priv fn kind_title(code: str) -> str {
+    let named = match code {
+        "object-scope-needs-object" => "Object input not connected"
+        "variable-scope-mismatch" => "Variable declared as different scope"
+        "variable-type-mismatch" => "Variable declared as different type"
+        "variable-unused" => "Variable not used"
+        "variable-never-read" => "Variable never read"
+        "list-always-empty" => "List is always empty"
+        "result-unused" => "Result not used"
+        "custom-event-other-place" => "Event declared as different scope"
+        "variable-not-declared" => "Variable not declared"
+        "object-pin-ignored" => "Object input has no effect"
+        "variable-never-set" => "Variable never has a value"
+        "variable-declared-again" => "Variable declared again"
+        "variable-declared-twice" => "Variable declared twice"
+        "known-bump-nothing" => "Variable has no start value"
+        "known-first-object-value" => "Objects share the first value"
+        "required-input" => "Necessary input is empty"
+        "no-object-selected" => "No object selected"
+        "first-object-selected" => "Points to the first object"
+        "menu-setting-empty" => "No sound selected"
+        "variable-into-event" => "Variable connected to event"
+        "declaration-not-static" => "Value not ready at load"
+        "read-at-round-start" => "Read only at round start"
+        "value-not-in-game" => "Value does not exist in the game"
+        "sets-nothing" => "Set node has no value"
+        "exec-not-connected" => "No event starts this node"
+        "exec-unreachable" => "Closed loop with no event"
+        "exec-output-fan-out" => "Two wires from one output"
+        "multiple-inputs" => "Two wires into one input"
+        "duplicate-connection" => "Duplicate wire"
+        "bad-connection" => "Incorrect wire"
+        "connection-limit" => "Too many wires"
+        "node-limit" => "Too many nodes"
+        "node-limit-near" => "Almost at the node limit"
+        "unknown-node" => "Unknown node"
+        "legacy-node" => "Old node"
+        "not-in-game" => "Node not in the game"
+        "data-cycle" => "Node uses its own result"
+        "data-out-of-scope" => "Data from a different event"
+        "data-from-other-event" => "Data from the wrong event"
+        "loop-value-after-loop" => "Loop value used after loop"
+        "stops-on-nothing" => "Stops the script"
+        "can-stop-on-nothing" => "Can stop the script"
+        "repeated-logic" => "Repeated logic"
+        "event-unused" => "Event starts no action"
+        "custom-event-no-listener" => "Event does not exist"
+        "custom-event-no-listener-here" => "Event not in this file"
+        "custom-event-other-kind" => "Event declared as different type"
+        "custom-event-no-trigger" => "Event never triggered"
+        "custom-event-heard-twice" => "Two events with one name"
+        "event-calls-itself" => "Event never stops"
+        "event-value-never-sent" => "Event output always empty"
+        "known-wait-holds-trigger" => "Wait delays the trigger"
+        "known-event-one-script" => "Only the first event runs"
+        "divide-by-zero" => "Divides by 0"
+        "every-tick" => "Runs on every tick"
+        "random-fixed" => "Result is not random"
+        "index-from-one" => "List index starts at 1"
+        "menu-slot" => "Menu slot does not exist"
+        "known-trait-until-death-halts" => "Dead player stops the script"
+        "known-menu-item-copies" => "Each wire makes a new item"
+        "known-ai-killed-position" => "Position is 10 times too small"
+        "known-scaled-normal" => "Vector length is 10, not 1"
+        "known-menu-remove-order" => "Index is not the slot"
+        "known-combine-in-place" => "Changes the first list"
+        "known-set-menu-variable" => "Copies the menu items"
+        "known-set-menu-nothing" => "No menu to copy"
+        "known-menu-item-identity" => "Game cannot find this item"
+        "known-menu-list-index" => "List index is not the slot"
+        "known-menu-stays-open" => "Menu can open by itself"
+        "known-clone-no-entry" => "Cannot spawn a clone"
+        "known-mode-spawn-refresh" => "Copies become one object"
+        "known-navmarker-round-one" => "Nav marker goes off after round 1"
+        "known-zone-boundary" => "Zone boundary can stay visible"
+        "menu-item-off" => "Menu item is off"
+        "known-splash-forever" => "Splash never goes away"
+        "known-splash-minimum" => "Splash shows for 2.5 seconds"
+        "known-random-per-wire" => "Each wire is a new random value"
+        "known-prefab-children" => "Prefab objects can be missing"
+        "known-spawn-mode-object" => "Finds only mode objects"
+        "known-list-copy-unused" => "New list is not used"
+        "known-round-callbacks-stack" => "Extra run in each round"
+        "round-from-zero" => "Round number starts at 0"
+        "marker-not-declared" => "Nav marker not declared"
+        "marker-never-shown" => "Nav marker is never on"
+        "stopwatch-not-made" => "Stopwatch does not exist"
+        "stopwatch-not-started" => "Stopwatch never starts"
+        "trait-set-not-made" => "Trait set does not exist"
+        _ => ""
+    }
+    if named != "" { return named.clone() }
+    let words = code.replace("known-","").replace("-"," ")
+    if words == "" { "" } else { "${std.text.upper(words[0..1].clone())}${words[1..words.len()]}" }
+}
+
+/// The finding on this node, with what makes it this one: which input, which scope.
+priv fn issue_brief(p: Project, b: Brain, x: Issue) -> str {
+    let title = kind_title(x.code)
+    let .Some(i) = b.find(x.node) else { return title }
+    let n = b.nodes[i]
+    let pin = ""
+    for q in n.pins { if q.id == x.pin { pin = "\"${pin_name(q)}\"" } }
+    let first = [n.clone() for n in near_nodes(p,b,x)].get_cloned(0)
+    match x.code {
+        "variable-scope-mismatch" => {
+            let .Some(d) = first else { return title }
+            return if scope_word(n.symbol) == scope_word(d.symbol) { "Variable declared in different brain" } else { title }
+        }
+        "variable-not-declared" => { return if x.near.is_empty() { title } else if first is .Some(d) && d.op == "declare" && d.symbol == n.symbol { "Variable declared in different file" } else { title } }
+        "data-out-of-scope" | "data-from-other-event" => { return if first is .Some(d) { "Uses data from \"${d.title}\"" } else { title } }
+        _ => {}
+    }
+    if pin == "" { return title }
+    match x.code {
+        "required-input" => "$pin is empty"
+        "stops-on-nothing" => "$pin never has a value"
+        "can-stop-on-nothing" => "$pin can have no value"
+        "event-value-never-sent" => "$pin is always empty"
+        "variable-into-event" => "$pin cannot use a variable"
+        "declaration-not-static" => "$pin is read at load"
+        "read-at-round-start" => "$pin is read at round start"
+        "multiple-inputs" => "Two wires into $pin"
+        "duplicate-connection" => "Duplicate wire to $pin"
+        _ => title
+    }
+}
+
+/// What a finding's explanation is folded under, the same in the list and on the node.
+priv fn why_key(b: Brain, x: Issue) -> str { "why/${b.id}/${x.node}/${x.code}/${x.pin}" }
+
+/// Where a finding's other nodes are: brain, then node.
+priv fn near_places(p: Project, b: Brain, x: Issue) -> Vec<(u64, u64)> {
+    let out = Vec.new<(u64, u64)>()
+    for t in x.near {
+        let id = if t.brain == "" { b.id.clone() } else { t.brain.clone() }
+        let .Some(g) = p.brains.find_index({ q => q.id == id }) else { continue }
+        if p.brains[g].find(t.node) is .Some(i) { out.push((g,i)) }
+    }
+    out
+}
+
+priv fn near_nodes(p: Project, b: Brain, x: Issue) -> Vec<Node> { [p.brains[at.0].nodes[at.1].clone() for at in near_places(p,b,x)] }
+
+/// The scope or type a node has, for a finding that is about the difference.
+priv fn how_made(n: Node, code: str) -> str {
+    match code {
+        "variable-scope-mismatch" => scope_word(n.symbol)
+        "variable-type-mismatch" => type_words(n.symbol)
+        "custom-event-other-place" => if n.symbol.starts_with("event/global/") { "Global" } else { "Local" }
+        "custom-event-other-kind" => if n.is_async { "Global Async" } else { "Global" }
+        _ => ""
+    }
+}
+
+/// What a click on one of a finding's nodes does: goes to it, or picks all of a copy.
+priv fn place_key(x: Issue) -> str { if x.blocks.is_empty() { "go" } else { "block" } }
+
+/// A row to each of them, `most` at most, seen from the node `here`.
+priv fn near_rows(a: App, b: Brain, x: Issue, most: u64, here: str) -> str {
+    let h = ""
+    let all = near_places(a.project,b,x)
+    // On one of the others, the way back to the node it's filed under.
+    if here != x.node {
+        all.retain({ t => a.project.brains[t.0].nodes[t.1].id != here || t.0 != a.at })
+        if a.project.brains.find_index({ q => q.id == b.id }) is .Some(g) { if b.find(x.node) is .Some(i) { all.push((g,i)) } }
+    }
+    for k in 0..std.num.min(all.len(),most) {
+        let (g,i) = all[k]
+        let n = a.project.brains[g].nodes[i]
+        let made = how_made(n,x.code)
+        let away = if g == a.at { "" } else { brain_name(a.project,g) }
+        let copy = x.blocks.find_index({ c => c[0] == n.id })
+        h.push(kit.row("${place_key(x)}:$g:${n.id}",if copy is .Some(k) { "Copy ${k+1}" } else if n.op == "listen" { "On ${n.title}" } else { n.title.clone() },kit.Row { glyph:"arrow-right", detail:"$made${if made != "" && away != "" { " · " } else { "" }}$away" }))
+    }
+    if all.len() > most { h.push("<small class='rest'>${all.len()-most} more</small>") }
+    h
+}

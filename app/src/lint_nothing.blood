@@ -1,0 +1,210 @@
+namespace scope
+
+//! Nothing: Lua's nil. A variable nobody has set, a cast that didn't fit, a value a trigger left
+//! out. Most of the game's nodes put up with it. The ones here don't: it's a Lua error, which
+//! ends the script's thread at that node.
+
+/// Every input that stops the script when it gets nothing. Found by running each node's own Lua
+/// over the game's library with nothing in each input in turn, with the engine's own readers for
+/// what it hands to native functions (0x1407B83A4). One line a node: its name, then its inputs.
+priv const STOPS: str = "Aboslute Value|Operand
+Add|Operand A|Operand B
+Add Allowed Player|Zone
+Add Menu Item|Menu Index
+Add Object To List|Object List|Object To Add
+Add Player Ammo - Primary|Refill Percent
+Add Player Ammo - Secondary|Refill Percent
+Add_Vectors|Operand A|Operand B
+Adjust Personal Score|Score Adjustment
+Adjust Player Equipment Charges|Charge Count
+Adjust Player Grenades|Grenade Type|Grenade Count
+Adjust Player Score|Score Adjustment
+Adjust Team Score|Score Adjustment
+Apply Trait Set Until Death|Player
+Are Same Object|Object A|Object B
+Area Monitor|Object
+Combine Object Lists|Object List A|Object List B
+Compare Menu Items|Menu Item A|Menu Item B
+Compare Menus|Menu A|Menu B
+Convert Degrees to Radians|Operand
+Convert Radians to Degrees|Operand
+Copy List and Add Object To It|Object To Add
+Create UI Message|Message Template
+Create UI Message B|Message Template
+Create UI Message C|Message Template
+Every N Seconds|Seconds
+For Each Bot|Objects
+For Each Object|Objects
+For Each Player|Objects
+For N Iterations|Iteration Count
+Get All Objects By Spawn Order|SpawnOrder
+Get First N Objects|Object List|N
+Get First Object By Label|Label
+Get Last N Objects|Object List|N
+Get N Items From Generic List|N
+Get Object at Index|Object List
+Get Objects in Prefab|Object
+Get Overshield|Player
+Get Random N Objects|N
+Get Random N Traits|N
+Get Shared Objects|Object List A|Object List B
+Get Unique Objects|Object List A|Object List B
+Get Vector Axis Value|Vector
+Give Player New Equipment|Player
+List Contains Object|Object List|Object
+Push Splash to All Players|Duration in Seconds|Message
+Push Splash to Player|Duration in Seconds|Message
+Push Splash to Team|Duration in Seconds|Message
+Random|Min|Max
+Random Boolean|Percent Weighting
+Register On Weapon No Ammo|Object
+Register On Weapon Pickup|Object
+Remove Allowed Player|Zone
+Remove Menu Item At Index|Menu Index
+Remove Menu Item At Menu Index|Menu Index
+Remove Object From List|Object List|Object To Remove
+Revive Player|Player
+Round to Whole Number|Operand
+Scale Vectors|Vector|Scalar
+Set AI Unit Braindead|Unit
+Set AI Unit Magic Sight|Unit
+Set AI Unit Perception|Unit
+Set Docking Filter Order|Order
+Set Filter Type|Filter Type
+Set NavMarker Message|Message
+Set NavMarker Progress|Progress
+Set Object Health Percentage|Percentage
+Set Overshield|Player
+Set Physics Mode|Mode
+Set Player Armor VFX|Player|VFX
+Set Player Equipment Charges|Charge Count
+Set Score To Win|Score To Win
+Set Spawn In Vehicle For Player|Player
+Set Squad Follow Object|Object
+Set Squad Stop Following|Squad
+Set Team Object Filter|Team
+Set Visibility Filter Type|Type
+Spawn Mode Object|Source Object
+Square Root|Operand
+Subtract|Operand A|Operand B
+Subtract Vectors|Operand A|Operand B
+Trigonometry - ArcSin/ArcCos|Operand
+Trigonometry - ArcTan|Operand A|Operand B
+Trigonometry - Cos/Sin/Tan|Operand
+Update Objective Banner for Player|Player
+Vector Cross Product|Operand A|Operand B
+Vector Dot Product|Operand A|Operand B
+Vehicle Type, Combination|Base Vehicle|Configuration
+Was AI Killer|DeathContext
+Was Character Type|DeathContext"
+
+/// These stop on an object that's there but points at no player, too. By node, then input.
+priv const STOPS_ON_NOBODY: [(str, str); 8] = [
+    ("Add Allowed Player","Zone"), ("Remove Allowed Player","Zone"), ("Apply Trait Set Until Death","Player"), ("Apply Trait Set To Unit Until Death","Unit")
+    ("Give Player New Equipment","Player"), ("Set Player Armor VFX","Player"), ("Set Spawn In Vehicle For Player","Player"), ("Update Objective Banner for Player","Player")
+]
+
+/// Outputs that are nothing in an ordinary game, and when.
+priv const SOMETIMES: [(str, str, str); 11] = [
+    ("Get Item at Index","Generic Item","the list has no item at that index"), ("Get Menu Item At Index","Menu Item","that slot is empty")
+    ("Get Last Menu for Player","Menu","the player did not have a menu before"), ("Get Respawn Timer","Seconds Remaining","the player is not in the respawn queue")
+    ("Get Player Team","Team","the player has no team"), ("Get Object Team","Team","the object has no team"), ("Get Unit Team","Team","the unit has no team"), ("Get Squad Team","Team","the squad has no team")
+    ("Get Equipment Type","Equipment Type","the object is not equipment"), ("Get AI Character Type","Character Type","the unit is not an AI")
+    ("Get Is Holding Any Equipment","Equipment Type","the player has no equipment")
+]
+
+priv fn stops_list() -> Vec<(str, Vec<str>)> {
+    let out = Vec.new<(str, Vec<str>)>()
+    for line in STOPS.lines() {
+        let bits = line.split("|")
+        out.push((bits[0].clone(),[bits[i].clone() for i in 1..bits.len()]))
+    }
+    out
+}
+
+priv fn stops() -> Map<str,Vec<str>> {
+    let m = Map.new<str,Vec<str>>()
+    for (game,pins) in stops_list() { m.insert(game.clone(),pins.clone()) }
+    m
+}
+
+/// Why a pin can hold nothing, and whether it always does.
+priv struct Gap { sure: bool, why: str, symbol: str = "", fix: str = "", near: Vec<Place> = [] }
+
+priv fn gap(p: Project, s: Survey, g: u64, node: u64, pin: u64) -> Option<Gap> {
+    let n = p.brains[g].nodes[node]
+    if n.op == "get" && !is_dynamic(n) {
+        let .Some(k) = s.held_at.lookup(n.symbol) else { return .None }
+        let x = s.held[k]
+        let name = symbol_name(n.symbol)
+        if x.filled || set_blind(p,s,x) { return .None }
+        if x.sets.is_empty() { return .Some(Gap { sure:true, why:"Nothing gives \"$name\" a value", symbol:n.symbol.clone(), fix:"Give the variable an Initial Value, or set it before this node.", near:x.declares.clone() }) }
+        if x.begun { return .None }
+        return .Some(Gap { sure:false, why:"\"$name\" has no value until a node sets it", symbol:n.symbol.clone(), fix:if symbol_part(n.symbol,2) == "object" { "Test Get Is Valid Object with a Branch first." } else { "Type an Initial Value on its Declare node." }, near:x.declares.clone() })
+    }
+    let out = n.pins[pin]
+    if n.op == "listen" && !is_dynamic(n) {
+        let .Some(k) = s.calls_at.lookup(call_key(n)) else { return .None }
+        let left_out = silent(p,s.calls[k],out.id)
+        if left_out.is_empty() { return .None }
+        let name = symbol_name(n.symbol)
+        if left_out.len() == s.calls[k].fired.len() { return .Some(Gap { sure:true, why:"No trigger of \"$name\" sends \"${pin_name(out)}\"", fix:"Connect a value to \"${pin_name(out)}\" on the trigger node.", near:left_out.clone() }) }
+        return .Some(Gap { sure:false, why:"${left_out.len()} of the ${s.calls[k].fired.len()} triggers of \"$name\" ${if left_out.len() == 1 { "does" } else { "do" }} not send \"${pin_name(out)}\"", fix:"Connect a value on each trigger node.", near:left_out.clone() })
+    }
+    if n.game.starts_with("Cast to ") && out.ty != "boolean" {
+        return .Some(Gap { sure:false, why:"\"${n.title}\" gives nothing when the item has a different type", fix:"Test \"Cast Succeeded\" with a Branch first." })
+    }
+    for (game,name,when) in SOMETIMES {
+        if n.game == game && out.alias == name { return .Some(Gap { sure:false, why:"\"${n.title}\" gives nothing when $when", fix:"Test for this with a Branch first." }) }
+    }
+    .None
+}
+
+/// Something earlier on the string has looked at this value, or set it.
+priv fn is_guarded(b: Brain, l: Links, reader: u64, source: u64, symbol: str) -> bool {
+    let from = b.nodes[source]
+    for (a,_) in above(b,l,reader) {
+        let n = b.nodes[a]
+        if symbol != "" && n.op == "set" && n.symbol == symbol { return true }
+        if n.game != "Branch" { continue }
+        if sources_of(b,l,a).any({ x => x == source || (symbol != "" && b.nodes[x].symbol == symbol) || (symbol == "" && b.nodes[x].game == from.game && from.op == "") }) { return true }
+    }
+    false
+}
+
+priv fn check_nothing(mut p: Project, s: Survey) {
+    let table = stops()
+    for g in 0..p.brains.len() {
+        for i in 0..p.brains[g].nodes.len() {
+            if !table.contains(p.brains[g].nodes[i].game) && !STOPS_ON_NOBODY.any({ x => x.0 == p.brains[g].nodes[i].game }) { continue }
+            let game = p.brains[g].nodes[i].game.clone()
+            for w in s.links[g].into[i] {
+                if p.brains[g].wires[w].ty == "exec" { continue }
+                let wire = p.brains[g].wires[w].clone()
+                let pin = p.brains[g].nodes[i].pins[wire.into].clone()
+                let hard = table.lookup(game) is .Some(list) && list.contains(pin.alias)
+                let nobody = STOPS_ON_NOBODY.any({ x => x.0 == game && x.1 == pin.alias })
+                if !hard && !nobody { continue }
+                let from = p.brains[g].nodes[wire.from].clone()
+                let source = from.pins[wire.out].alias.clone()
+                let why = gap(p,s,g,wire.from,wire.out)
+                if why.is_none() && nobody && from.kind == "event" && (source.starts_with("Killing") || source.starts_with("Attacking")) {
+                    why = .Some(Gap { sure:false, why:"\"${pin_name(from.pins[wire.out])}\" is not a player when a fall, the map or an AI causes the damage", fix:"Test Get Is Valid Object with a Branch first." })
+                }
+                let .Some(x) = why else { continue }
+                let b = p.brains[g]
+                let l = s.links[g]
+                let open = [r for r in readers_of(b,l,i) if !is_guarded(b,l,r,wire.from,x.symbol)]
+                if open.is_empty() { continue }
+                let place = Place { brain:g, node:i }
+                if x.sure {
+                    found(mut p,place,pin.id,"error","stops-on-nothing","${x.why}, so the script stops here. Fix: ${x.fix}")
+                    lead(mut p,place,if x.near.is_empty() { [Place { brain:g, node:wire.from }] } else { x.near.clone() })
+                } else {
+                    found(mut p,place,pin.id,"warning","can-stop-on-nothing","${x.why}. The script then stops here. Fix: ${x.fix}")
+                    lead(mut p,place,if x.near.is_empty() { [Place { brain:g, node:wire.from }] } else { x.near.clone() })
+                }
+            }
+        }
+    }
+}

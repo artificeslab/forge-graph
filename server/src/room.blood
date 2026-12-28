@@ -1,0 +1,282 @@
+namespace server
+
+//! Every project, on disk for good and in memory while someone is in it. One is a folder:
+//! `doc.gz`, the graph it began with; `log`, each change since, one a line; and `about.json`.
+//! Only the server itself writes to them.
+
+@derive(std.Json)
+pub struct Entry {
+    brain: str = ""
+    key: str
+    value: str
+    rev: u64
+    by: str
+}
+
+/// Someone who has been here. `who` is their browser's own number, and stays on the server.
+@derive(std.Json)
+pub struct Known {
+    who: str
+    name: str
+    color: str = "blue"
+    seen: u64 = 0
+}
+
+@derive(std.Json)
+pub struct About {
+    name: str = ""
+    /// The Waypoint link it came from.
+    link: str = ""
+    made: u64 = 0
+    people: Vec<Known> = []
+}
+
+priv struct Here {
+    peer: scope.Peer
+    who: str = ""
+    seen: u64
+    /// Its open streams. A page that is gone has none.
+    streams: u64 = 0
+}
+
+pub struct Room {
+    id: str
+    about: About
+    rev: u64 = 1
+    /// The last change to each thing, and where each is in the list.
+    entries: Vec<Entry> = []
+    places: Map<str,u64>
+    here: Vec<Here> = []
+    /// Lines in the log, which has more than one for a thing changed twice.
+    lines: u64 = 0
+    /// What the log would be, written anew.
+    bytes: u64 = 0
+    used: u64 = 0
+    /// `about` has changed since it was written.
+    dirty: bool = false
+}
+
+/// An open stream, to know whose it was when it closes.
+pub struct Stream { conn: http.ConnId, room: str, peer: str }
+
+pub struct Hall {
+    /// The data folder.
+    root: str
+    rooms: Vec<Room> = []
+    streams: Vec<Stream> = []
+    /// What all projects take on disk, and the most they may.
+    stored: u64 = 0
+    most: u64
+    /// Questions asked of the model this hour.
+    asked: u64 = 0
+    hour: u64 = 0
+}
+
+/// One project's changes, at most.
+priv const FULL: u64 = 16777216
+/// How long someone with no stream is still here, and a model after it last did something.
+priv const AWAY_MS: u64 = 20000
+priv const MODEL_MS: u64 = 600000
+/// How long an empty project stays in memory.
+priv const IDLE_MS: u64 = 60000
+priv const MOST_PEOPLE: u64 = 200
+/// More than this isn't told, only that there is something to ask for.
+priv const NEWS: u64 = 65536
+
+/// 16 letters and digits, too many to guess: a project's link is its only key.
+priv fn token() -> str needs { std.sys.Random } {
+    let out = ""
+    for b in std.sys.Random.bytes(16) ?? [] { let i = (b%32).to_u64(); out.push("abcdefghijkmnpqrstuvwxyz23456789"[i..i+1]) }
+    out
+}
+
+pub fn is_room(id: str) -> bool {
+    if id.len() != 16 { return false }
+    for i in 0..id.len() { let c = id.byte(i); if !((c >= 97 && c <= 122) || (c >= 48 && c <= 57)) { return false } }
+    true
+}
+
+priv fn folder(root: str, id: str) -> str { "$root/projects/$id" }
+
+pub fn make_room(mut h: Hall, doc: [u8], about: About) -> str needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    let id = token()
+    if !is_room(id) || h.stored+doc.len() > h.most { return "" }
+    let dir = folder(h.root,id)
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.Fs.write_atomic("$dir/doc.gz",doc)?
+    std.sys.Fs.write_atomic("$dir/about.json",std.bytes.of_str(std.json.encode(about)))?
+    h.stored += doc.len()+512
+    id
+}
+
+/// The log's lines, the last to each thing kept.
+priv fn read_log(dir: str) -> (Vec<Entry>, u64) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if !std.sys.Fs.exists("$dir/log")? { return ([],0) }
+    let all = Vec.new<Entry>()
+    let places = Map.new<str,u64>()
+    let lines: u64 = 0
+    for line in std.sys.Fs.read_text("$dir/log")?.split("\n") {
+        // A line cut short when the power went is the last one, and is lost.
+        let .Some(e) = (try std.json.decode<Entry>(line)).ok() else { continue }
+        lines += 1
+        let place = "${e.brain}/${e.key}"
+        if places.lookup(place) is .Some(i) { all[i] = move e } else { places.insert(move place,all.len()); all.push(move e) }
+    }
+    (all,lines)
+}
+
+/// The project's place in memory, read from disk if it isn't there.
+pub fn find_room(mut h: Hall, id: str, now: u64) -> Option<u64> needs { std.sys.Fs } {
+    if h.rooms.find_index({ r => r.id == id }) is .Some(i) { h.rooms[i].used = now; return .Some(i) }
+    if !is_room(id) { return .None }
+    let dir = folder(h.root,id)
+    let text: Option<str> = try std.sys.Fs.read_text("$dir/about.json")
+    let .Some(about) = (try std.json.decode<About>(text ?? "")).ok() else { return .None }
+    let log: Option<(Vec<Entry>, u64)> = try read_log(dir)
+    let (entries,lines) = log ?? return .None
+    let r = Room { id:id.clone(), about, places:Map.new<str,u64>(), lines, used:now }
+    for e in entries {
+        r.places.insert("${e.brain}/${e.key}",r.entries.len())
+        r.rev = std.num.max(r.rev,e.rev)
+        r.bytes += size_of_entry(e)
+        r.entries.push(e.clone())
+    }
+    h.rooms.push(move r)
+    .Some(h.rooms.len()-1)
+}
+
+priv fn size_of_entry(e: Entry) -> u64 { e.value.len()+e.key.len()+e.brain.len()+64 }
+
+priv fn tell(room: str, news: scope.News) needs { http.SseHub } { let _ = http.SseHub.publish(room,http.SseFrame.data(std.json.encode(news))) }
+
+/// Add changes, tell everyone, and answer with the others' since `since`.
+pub fn exchange(mut h: Hall, at: u64, by: str, since: u64, changes: Vec<scope.Change>) -> scope.Reply needs { std.sys.Fs, http.SseHub } fails { std.sys.IoError, std.Malformed } {
+    let from = h.rooms[at].rev
+    if !changes.is_empty() {
+        let coming: u64 = 0
+        for c in changes { coming += c.value.len()+c.key.len()+c.brain.len()+64 }
+        if h.rooms[at].bytes+coming > FULL || h.stored+coming > h.most { fail std.Malformed { at:0 } }
+        let text = ""
+        for c in changes {
+            h.rooms[at].rev += 1
+            let next = Entry { brain:c.brain.clone(), key:c.key.clone(), value:c.value.clone(), rev:h.rooms[at].rev, by:by.clone() }
+            text.push(std.json.encode(next))
+            text.push("\n")
+            h.rooms[at].bytes += size_of_entry(next)
+            let place = "${c.brain}/${c.key}"
+            if h.rooms[at].places.lookup(place) is .Some(i) { h.rooms[at].bytes -= size_of_entry(h.rooms[at].entries[i]); h.rooms[at].entries[i] = move next }
+            else { let i = h.rooms[at].entries.len(); h.rooms[at].places.insert(move place,i); h.rooms[at].entries.push(move next) }
+        }
+        let fd = std.sys.Fs.open("${folder(h.root,h.rooms[at].id)}/log",.Append)?
+        let wrote = try std.sys.Fs.write_all(fd,std.bytes.of_str(text))
+        std.sys.Fs.close_quiet(move fd)
+        wrote?
+        h.stored += text.len()
+        h.rooms[at].lines += changes.len()
+        let news = scope.News { from, rev:h.rooms[at].rev, by:by.clone(), model:by == "model" }
+        if coming < NEWS { news.changes.append_cloned(changes) } else { news.from = news.rev }
+        tell(h.rooms[at].id,news)
+    }
+    let out = scope.Reply { rev:h.rooms[at].rev, people:people_of(h.rooms[at]) }
+    for e in h.rooms[at].entries {
+        if e.rev <= since || e.by == by { continue }
+        let c = scope.Change { brain:e.brain.clone(), key:e.key.clone(), value:e.value.clone() }
+        // Someone just arriving takes a model's old edits as part of the graph.
+        if e.by == "model" && since > 0 { out.model.push(c) } else { out.changes.push(c) }
+    }
+    out
+}
+
+/// Who has been here, the latest first.
+priv fn people_of(r: Room) -> Vec<scope.Person> {
+    let all = [scope.Person { name:k.name.clone(), color:k.color.clone(), seen:k.seen } for k in r.about.people]
+    all.sort_by({ x, y => std.Ord.cmp(y.seen,x.seen) })
+    all
+}
+
+/// Say this person is here, and list who else is.
+pub fn meet(mut h: Hall, at: u64, said: scope.Peer, now: u64) -> Vec<scope.Peer> needs { http.SseHub } { greet(mut h.rooms[at],said,now) }
+
+priv fn greet(mut r: Room, said: scope.Peer, now: u64) -> Vec<scope.Peer> needs { http.SseHub } {
+    let me = said.clone()
+    me.who = ""
+    if me.name.len() > 80 { me.name = "" }
+    let news = scope.News { rev:r.rev }
+    if said.who.len() >= 8 && said.who.len() <= 64 && me.name.trim() != "" && !me.model {
+        let known = r.about.people.find_index({ k => k.who == said.who })
+        if known is .Some(i) {
+            let changed = r.about.people[i].name != me.name || r.about.people[i].color != me.color
+            if changed { r.about.people[i].name = me.name.clone(); r.about.people[i].color = me.color.clone(); news.people = people_of(r) }
+            if changed || now > r.about.people[i].seen+60000 { r.about.people[i].seen = now; r.dirty = true }
+        } else if r.about.people.len() < MOST_PEOPLE {
+            r.about.people.push(Known { who:said.who.clone(), name:me.name.clone(), color:me.color.clone(), seen:now })
+            r.dirty = true
+            news.people = people_of(r)
+        }
+    }
+    if me.id != "" {
+        news.peers.push(me.clone())
+        let i = r.here.find_index({ p => p.peer.id == me.id })
+        if i is .Some(k) { r.here[k].peer = move me; r.here[k].who = said.who.clone(); r.here[k].seen = now } else { r.here.push(Here { peer:move me, who:said.who.clone(), seen:now }) }
+        tell(r.id,news)
+    }
+    [p.peer.clone() for p in r.here if p.peer.id != said.id]
+}
+
+/// A page's stream opened or closed. Someone whose last one closed has gone.
+pub fn stream(mut h: Hall, id: str, peer: str, opened: bool, now: u64) needs { std.sys.Fs, http.SseHub } {
+    let .Some(at) = find_room(mut h,id,now) else { return }
+    let known = h.rooms[at].here.find_index({ p => p.peer.id == peer })
+    if opened {
+        if known is .Some(i) { h.rooms[at].here[i].streams += 1 } else { h.rooms[at].here.push(Here { peer:scope.Peer { id:peer.clone() }, seen:now, streams:1 }) }
+        return
+    }
+    let .Some(i) = known else { return }
+    if h.rooms[at].here[i].streams > 1 { h.rooms[at].here[i].streams -= 1 } else { part(mut h,at,peer,now) }
+}
+
+pub fn part(mut h: Hall, at: u64, peer: str, now: u64) needs { http.SseHub } {
+    let had = h.rooms[at].here.len()
+    for p in h.rooms[at].here {
+        if p.peer.id != peer { continue }
+        for k in mut h.rooms[at].about.people { if k.who == p.who { k.seen = now; h.rooms[at].dirty = true } }
+    }
+    h.rooms[at].here.retain({ p => p.peer.id != peer })
+    if h.rooms[at].here.len() != had { tell(h.rooms[at].id,scope.News { gone:peer.clone() }) }
+}
+
+/// Every few seconds: see who has gone, write what has changed and let empty projects go.
+pub fn tidy(mut h: Hall, now: u64) needs { std.sys.Fs, http.SseHub } {
+    for at in 0..h.rooms.len() {
+        let gone = [p.peer.id.clone() for p in h.rooms[at].here if p.streams == 0 && now > p.seen+(if p.peer.model { MODEL_MS } else { AWAY_MS })]
+        for id in gone { part(mut h,at,id,now) }
+        if h.rooms[at].dirty {
+            let wrote: Option<()> = try std.sys.Fs.write_atomic("${folder(h.root,h.rooms[at].id)}/about.json",std.bytes.of_str(std.json.encode(h.rooms[at].about)))
+            h.rooms[at].dirty = wrote.is_none()
+        }
+    }
+    let i: u64 = 0
+    while i < h.rooms.len() {
+        if !h.rooms[i].here.is_empty() || h.rooms[i].dirty || now < h.rooms[i].used+IDLE_MS { i += 1; continue }
+        // A log of mostly old values is written anew.
+        if h.rooms[i].lines > h.rooms[i].entries.len()*2+50 {
+            let text = ""
+            for e in h.rooms[i].entries { text.push(std.json.encode(e)); text.push("\n") }
+            let _: Option<()> = try std.sys.Fs.write_atomic("${folder(h.root,h.rooms[i].id)}/log",std.bytes.of_str(text))
+        }
+        let _ = try h.rooms.remove(i)
+    }
+}
+
+/// What the projects on disk take.
+pub fn stored(root: str) -> u64 needs { std.sys.Fs } {
+    let sum: u64 = 0
+    let all: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list("$root/projects")
+    for d in all ?? [] {
+        for file in ["doc.gz","log","about.json"] {
+            let s: Option<std.sys.Stat> = try std.sys.Fs.stat("$root/projects/${d.name}/$file")
+            if s is .Some(x) { sum += x.len }
+        }
+    }
+    sum
+}

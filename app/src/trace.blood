@@ -1,0 +1,52 @@
+namespace scope
+
+//! Following wires from a node: what leads to it, what it leads to, or both.
+
+/// Nodes reached from `from` along wires, itself first. `limit` 0 is all the way.
+pub fn walk(b: Brain, from: u64, up: bool, limit: u64) -> Vec<u64> {
+    let queue: Vec<u64> = [from]
+    let seen = Vec.filled<bool>(b.nodes.len(),false)
+    seen[from] = true
+    let head: u64 = 0
+    let depth: u64 = 0
+    while head < queue.len() && (limit == 0 || depth < limit) {
+        let end = queue.len()
+        for i in head..end {
+            for w in b.wires {
+                if !w.whole { continue }
+                let here = if up { w.to } else { w.from }
+                let next = if up { w.from } else { w.to }
+                if here != queue[i] || seen[next] { continue }
+                seen[next] = true
+                queue.push(next)
+            }
+        }
+        head = end
+        depth += 1
+    }
+    queue
+}
+
+/// What a reach takes in: near, up, down, path or brain.
+pub fn reach_of(b: Brain, focus: Vec<u64>, reach: str) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    if reach == "brain" || focus.is_empty() { for i in 0..b.nodes.len() { out.push(i) }; return out }
+    let limit: u64 = if reach == "near" { 1 } else { 0 }
+    for f in focus {
+        if reach != "down" { for i in walk(b,f,true,limit) { if !out.contains(i) { out.push(i) } } }
+        if reach != "up" { for i in walk(b,f,false,limit) { if !out.contains(i) { out.push(i) } } }
+    }
+    out.sort()
+    out
+}
+
+/// Which nodes a trace leaves lit.
+priv fn traced(a: App) -> Vec<bool> {
+    let b = a.project.brains[a.at]
+    let lit = Vec.filled<bool>(b.nodes.len(),a.trace == "")
+    if a.trace == "" { return lit }
+    let from = a.chosen()
+    if from.is_empty() { return Vec.filled<bool>(b.nodes.len(),true) }
+    for i in reach_of(b,from,a.trace) { lit[i] = true }
+    lit
+}

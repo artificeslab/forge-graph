@@ -1,0 +1,84 @@
+namespace scope
+
+//! Repeated logic: what an event could take over, and what it couldn't.
+
+/// A string `times` times. In `text` each `#` is the copy's number.
+priv fn copies(text: str, times: u64) -> str {
+    let out = ""
+    for i in 0..times { out.push("${text.replace("#","$i")}\n") }
+    out
+}
+
+/// Wait, clear the squads, spawn one, wait and tell what's left: the shape of a real script.
+priv const WAVE: str = "e# on-round-start\nw# wait-for-n-seconds seconds=1\nk# kill-all-squads\ns# spawn-ai-squad\no# object-reference forge_object=Spawner_#\nv# wait-for-n-seconds seconds=2\nl# for-each-object\ng# get-all-ai-units\nd# delete-object\ne#.exec_out > w#.exec_in\nw#.exec_out > k#.exec_in\nk#.exec_out > s#.actionstart\no#.object > s#.spawner\ns#.actioncomplete > v#.exec_in\nv#.exec_out > l#.exec_in\ng#.units > l#.objects\nl#.execute_per_object > d#.exec_in\nl#.current_object > d#.object"
+
+priv fn repeated(p: Project) -> Vec<Issue> {
+    let out = Vec.new<Issue>()
+    for b in p.brains { for x in b.issues { if x.code == "repeated-logic" { out.push(x.clone()) } } }
+    out
+}
+
+test "copies that differ in one object could be one loop" {
+    let p = provide { std.sys.Host } { project_of([copies(WAVE,4)])? }
+    let all = repeated(p)
+    assert all.len() == 1 && all[0].node == "w0" && all[0].level == "info"
+    assert [n.node.clone() for n in all[0].near] == ["w1","w2","w3"]
+    assert all[0].message == "This brain has the same 7 nodes 4 times, once for each \"Spawner\". Fix: Keep one copy, and let a loop run it for all 4 objects. This removes 20 nodes."
+    assert all[0].steps.len() == 6 && all[0].steps[0] == "Keep one \"On Round Start\" and one copy. Delete the other 3."
+    assert marks_on(p,0,"w3").contains("info repeated-logic")
+}
+
+test "a click on a copy picks all of it" {
+    let (p,c) = provide { std.sys.Host } {(project_of([copies(WAVE,4)])?,open_catalog(build_catalog()?))}
+    let a = App.fresh(1)
+    open_project(mut a,p)
+    assert side_issues(a).contains("block:0:w0")
+    run(mut a,c,"block:0:w2","")
+    a.sel.sort()
+    assert a.sel == ["n:d2","n:g2","n:k2","n:l2","n:s2","n:v2","n:w2"]
+}
+
+test "a string that goes on past the copy, and one inside a loop, still count" {
+    let on = "${copies(WAVE,3)}p print-number-to-killfeed number=1\nl1.on_completion > p.exec_in"
+    let p = provide { std.sys.Host } { project_of([on])? }
+    assert repeated(p).len() == 1 && repeated(p)[0].near.len() == 2
+}
+
+test "copies in two brains need a Global event, and Local variables keep them apart" {
+    let step = "\na# set-number-variable identifier=n scope=SCOPE value=3\nd#.exec_out > a#.exec_in"
+    let (global,local) = provide { std.sys.Host } {(
+        project_of([for_scope(step,"Global",2),for_scope(step,"Global",1)])?,
+        project_of([for_scope(step,"Local",1),for_scope(step,"Local",1),for_scope(step,"Local",1)])?
+    )}
+    assert repeated(global).len() == 1 && repeated(global)[0].message.contains("This file has the same 8 nodes 3 times") && repeated(global)[0].steps[0].contains("On Custom Event, Global")
+    // Each brain's Local variable is its own, so the loops differ and only what's before them is the same.
+    assert repeated(local).all({ x => !x.message.contains("8 nodes") })
+}
+
+priv fn for_scope(step: str, scope: str, times: u64) -> str { copies("$WAVE${step.replace("SCOPE",scope)}",times) }
+
+test "what an event cannot be given ends the copy" {
+    let (objects,teams,one,off) = provide { std.sys.Host } {(
+        // A second object that differs: only the part with one of them is left.
+        project_of([copies("$WAVE\nx# set-object-position\nq# object-reference forge_object=Other_#\nq#.object > x#.object\nl#.on_completion > x#.exec_in",4)])?,
+        // A team can't be sent, so the loop that needs it stays where it is.
+        project_of([copies(WAVE.replace("delete-object","assign-squad-to-team team=#\nu# get-squad-from-unit").replace("l#.current_object > d#.object","l#.current_object > u#.unit\nu#.squad > d#.squad"),4)])?,
+        project_of([copies(WAVE,1)])?
+        // Not worth an event: two short copies.
+        project_of([copies("e# on-round-start\nw# wait-for-n-seconds seconds=1\nk# kill-all-squads\ne#.exec_out > w#.exec_in\nw#.exec_out > k#.exec_in",2)])?
+    )}
+    assert repeated(objects).len() == 1 && repeated(objects)[0].message.contains("same 7 nodes")
+    assert repeated(teams).len() == 1 && repeated(teams)[0].message.contains("same 4 nodes")
+    assert repeated(one).is_empty() && repeated(off).is_empty()
+}
+
+test "a value made in a copy and used after it keeps the copy where it is" {
+    let clone = "\nc# clone-object\nb# object-reference forge_object=Box\nb#.object > c#.object\nd#.exec_out > c#.exec_in"
+    let after = "\nl#.on_completion > c#.exec_in\nz# assign-squad-to-team team=#\nc#.exec_out > z#.exec_in"
+    let text = "$WAVE${clone.replace("\nd#.exec_out > c#.exec_in","")}$after"
+    let read = "\ny# set-object-position\nz#.exec_out > y#.exec_in\nc#.created_object > y#.object"
+    let (free,held) = provide { std.sys.Host } {(project_of([copies(text,3)])?,project_of([copies("$text$read",3)])?)}
+    // The clone goes along until something after the copy needs it.
+    assert repeated(free)[0].message.contains("same 9 nodes")
+    assert repeated(held)[0].message.contains("same 7 nodes")
+}

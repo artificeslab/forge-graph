@@ -1,0 +1,148 @@
+namespace scope
+
+//! Adding a node: search every type, the file's own variables and its custom events.
+
+@derive(bind.Pack)
+priv struct Found {
+    score: f64
+    def: u64
+    /// A variable or event to point the node at, and its scope.
+    name: str
+    reach: str
+    label: str
+}
+
+priv fn squash(s: str) -> str { std.text.lower(s).replace("-"," ").replace("_"," ").replace("("," ").replace(")"," ").trim() }
+
+/// How well a query fits a label, 0 for not at all. All its words must be there, or in what the
+/// type `at` says of itself.
+priv fn fits(query: str, label: str, about: Vec<Def>, at: u64) -> f64 {
+    let l = squash(label)
+    let total: f64 = 0.0
+    let inside = true
+    for word in query.split(" ") {
+        if word == "" { continue }
+        if l.starts_with(word) || l.contains(" $word") { total += 40.0 }
+        else if l.contains(word) { total += 24.0; inside = false }
+        else if at < about.len() && says(about[at],word) { total += 12.0; inside = false }
+        else { return 0.0 }
+    }
+    if l == query { total += 300.0 } else if l.starts_with(query) { total += 80.0 }
+    if inside { total += 40.0 }
+    total - (l.split(" ").len().to_f64()-query.split(" ").len().to_f64())*3.0
+}
+
+priv fn says(d: Def, word: str) -> bool { std.text.lower(d.category).contains(word) || std.text.lower(d.keywords).contains(word) || std.text.lower(d.about).contains(word) }
+
+/// The names the file's nodes use: name, scope or place, and type, "event" or "stopwatch".
+priv fn known_names(p: Project, brain: str) -> Vec<(str, str, str)> {
+    let seen = Set.new<str>()
+    let out = Vec.new<(str, str, str)>()
+    for b in p.brains {
+        for n in b.nodes {
+            if n.symbol == "" || !seen.insert(n.symbol.clone()) { continue }
+            let bits = n.symbol.split("/")
+            let name = symbol_name(n.symbol)
+            if bits[0] == "stopwatch" { out.push((name,"","stopwatch")) }
+            else if bits[0] == "event" {
+                if bits[1] == "global" || bits[1] == brain { out.push((name,if bits[1] == "global" { "global" } else { "" },"event")) }
+            } else if !bits[1].starts_with("Local ") || bits[1] == "Local $brain" {
+                out.push((name,bits[1].split(" ").get_cloned(0) ?? "",bits[2].clone()))
+            }
+        }
+    }
+    out
+}
+
+priv fn search_nodes(a: App, c: Catalog) -> Vec<Found> {
+    let query = squash(a.finder.query)
+    let out = Vec.new<Found>()
+    // A waiting wire narrows it to nodes it could go to.
+    let ty = ""
+    if a.finder.node != "" {
+        let b = a.project.brains[a.at]
+        if b.find(a.finder.node) is .Some(i) && b.nodes[i].pin(a.finder.pin,a.finder.input) is .Some(j) { ty = b.nodes[i].pins[j].ty.clone() }
+    }
+    let usable = Vec.filled<bool>(c.defs.len(),true)
+    for i in 0..c.defs.len() {
+        let d = c.defs[i]
+        if d.replaced != "" { usable[i] = false; continue }
+        if ty != "" {
+            usable[i] = d.pins.any({ p => p.input != a.finder.input && !p.property && (if a.finder.input { compatible(p.ty,ty) } else { compatible(ty,p.ty) }) })
+        }
+    }
+    if query == "" {
+        for r in a.recent { if c.find(r) is .Some(i) && usable[i] { out.push(Found { score:1.0, def:i, name:"", reach:"", label:c.defs[i].name.clone() }) } }
+        if ty != "" {
+            for i in 0..c.defs.len() {
+                if !usable[i] || c.defs[i].category == "From game files" || out.len() >= 80 { continue }
+                if c.defs[i].pins.any({ p => p.input != a.finder.input && p.ty == ty }) { out.push(Found { score:0.0, def:i, name:"", reach:"", label:c.defs[i].name.clone() }) }
+            }
+        }
+        return out
+    }
+    for i in 0..c.defs.len() {
+        if !usable[i] { continue }
+        let d = c.defs[i]
+        let score = fits(query,d.name,c.defs,i)
+        if d.category == "From game files" { score -= 60.0 }
+        if score > 0.0 { out.push(Found { score, def:i, name:"", reach:"", label:d.name.clone() }) }
+    }
+    let naming = [i for i in 0..c.defs.len() if usable[i] && !(c.defs[i].op is "" | "declare") || usable[i] && watch_role(c.defs[i].game) != ""]
+    for (name,reach,holds) in known_names(a.project,a.project.brains[a.at].id) {
+        for i in naming {
+            let d = c.defs[i]
+            let same = if holds == "stopwatch" { d.op == "" } else if d.op == "" { false } else if holds == "event" { d.op is "trigger" | "listen" && d.is_global == (reach == "global") && !d.is_async } else { d.id.ends_with("-$holds-variable") }
+            if !same { continue }
+            let verb = match d.op { "trigger" => "Trigger", "listen" => "On", _ => d.name.split(" ").get_cloned(0) ?? "" }
+            let label = if holds == "stopwatch" { d.name.replace("Stopwatch",name) } else { "$verb $name" }
+            let score = fits(query,label,[],0)
+            if score > 0.0 { out.push(Found { score:score+6.0, def:i, name:name.clone(), reach:if holds == "event" { "" } else { reach.clone() }, label }) }
+        }
+    }
+    out.sort_by({ x, y => if x.score != y.score { if x.score > y.score { std.Ordering.Less } else { std.Ordering.Greater } } else { std.Ord.cmp((x.label.len(),x.label.clone()),(y.label.len(),y.label.clone())) } })
+    out.truncate(60)
+    out
+}
+
+priv fn hex_text(c: u32) -> str { "#${std.text.fmt_hex_u64((c/256).to_u64(),6)}" }
+
+priv fn def_color(colors: str, d: Def) -> str {
+    hex_text(kind_color(colors,Node { id:"", def:"", name:"", title:"", kind:d.kind.clone(), category:d.category.clone(), op:d.op.clone() }))
+}
+
+priv fn finder_html(a: App, c: Catalog) -> str {
+    if !a.finder.open { return "" }
+    let found = search_nodes(a,c)
+    let at = std.num.min(a.finder.at,std.num.max(found.len(),1)-1)
+    let cam = a.camera()
+    let x = std.num.clamp((a.finder.x-cam.x)*cam.z,12.0,std.num.max(a.w-392.0,12.0)).to_i64()
+    let y = std.num.clamp((a.finder.y-cam.y)*cam.z,60.0,std.num.max(a.h-440.0,60.0)).to_i64()
+    let h = "<div class='panel pop finder' style='left:${x}px;top:${y}px'>${kit.search("finder",a.finder.query,if a.finder.node == "" { "Add node" } else { "Connect to" })}<div class='list' role='listbox'>"
+    for i in 0..found.len() {
+        let f = found[i]
+        let d = c.defs[f.def]
+        h.push(kit.row("pick:$i",f.label,kit.Row { glyph:glyph_of(d), tone:def_color(a.colors,d), count:if f.name == "" { d.category.clone() } else { f.reach.clone() }, on:i == at }))
+    }
+    if found.is_empty() {
+        if a.finder.query == "" && a.finder.node == "" {
+            // Nothing typed yet: the families, so what exists can be seen.
+            let names = Vec.new<str>()
+            for d in c.defs { if d.replaced == "" && d.category != "From game files" && !names.contains(d.category) { names.push(d.category.clone()) } }
+            names.sort()
+            for n in names { h.push(kit.row("family:$n",n,kit.Row { glyph:"folder" })) }
+        } else { h.push("<p class='none'>No match</p>") }
+    }
+    h.push("</div>")
+    if at < found.len() && c.defs[found[at].def].about != "" { h.push("<p class='about'>${kit.esc(c.defs[found[at].def].about)}</p>") }
+    "$h</div>"
+}
+
+/// Add the found node at this place in the list.
+priv fn take_found(mut a: App, c: Catalog, at: u64) {
+    let found = search_nodes(a,c)
+    if at >= found.len() { return }
+    let f = found[at]
+    let def = c.defs[f.def].id.clone()
+    add_node(mut a,c,def,f.name,f.reach)
+}

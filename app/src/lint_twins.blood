@@ -1,0 +1,215 @@
+namespace scope
+
+//! One name, two variables: declared one way and used another. The game keeps a variable by its
+//! name, its scope and its type, so a Declare with
+//! another scope or type is a different variable, and its Initial Value never gets here.
+
+/// How likely it is that the variable `other` was meant where `mine` is used: 0 is not at all.
+/// `idle` says no node uses `other` as it was declared.
+priv fn twin_rank(mine: str, other: str, idle: bool) -> u64 {
+    if mine == other || symbol_name(mine) != symbol_name(other) { return 0 }
+    let same = symbol_part(mine,2) == symbol_part(other,2)
+    // Two brains can each keep a Local "count" of their own.
+    if !same && !idle { return 0 }
+    1+(if same { 4u64 } else { 0u64 })+(if idle { 2u64 } else { 0u64 })
+}
+
+/// The declared variable that this undeclared one was meant to be.
+priv fn twin_of(s: Survey, x: Held) -> Option<u64> {
+    let best: u64 = 0
+    let found: Option<u64> = .None
+    for i in 0..s.held.len() {
+        let y = s.held[i]
+        if y.declares.is_empty() { continue }
+        let home = !x.sets.is_empty() && y.declares[0].brain == x.sets[0].brain || !x.gets.is_empty() && y.declares[0].brain == x.gets[0].brain
+        let rank = twin_rank(x.symbol,y.symbol,is_idle(y))*2
+        if rank == 0 { continue }
+        let score = rank+(if home { 1u64 } else { 0u64 })
+        if score > best { best = score; found = .Some(i) }
+    }
+    found
+}
+
+priv fn is_idle(x: Held) -> bool { x.sets.is_empty() && x.gets.is_empty() && x.bumps.is_empty() }
+
+priv fn type_words(symbol: str) -> str { words(symbol_part(symbol,2)) }
+
+/// Names alike enough to be one name typed two ways: other spaces or capitals, or a few letters.
+priv fn is_like(a: str, b: str) -> bool {
+    a != b && are_like(plain_name(a),plain_name(b))
+}
+
+/// The same of names that have gone through `plain_name`.
+priv fn are_like(x: str, y: str) -> bool {
+    if x == "" || y == "" { return false }
+    if x == y { return true }
+    // Few names are near in length, so the letters of the others are never looked at.
+    let (short,long) = (std.num.min(x.len(),y.len()),std.num.max(x.len(),y.len()))
+    let most = std.num.min(short/5,3)
+    if most == 0 || long-short > most { return false }
+    // Door1 and Door2 are two doors, and so are DoorA and DoorB.
+    if !same_digits(x,y) || x.len() == y.len() && std.bytes.of_str(x)[0..x.len()-1] == std.bytes.of_str(y)[0..y.len()-1] { return false }
+    is_within(x,y,most)
+}
+
+priv fn plain_name(s: str) -> str { std.text.lower(s).replace(" ","").replace("_","").replace("-","") }
+
+priv fn is_digit(c: u8) -> bool { c >= 48 && c <= 57 }
+
+/// The digits of both, in order, are the same.
+priv fn same_digits(a: str, b: str) -> bool {
+    let (x,y) = (std.bytes.of_str(a),std.bytes.of_str(b))
+    let (i,j) = (0u64,0u64)
+    loop {
+        while i < x.len() && !is_digit(x[i]) { i += 1 }
+        while j < y.len() && !is_digit(y[j]) { j += 1 }
+        if i == x.len() || j == y.len() { return i == x.len() && j == y.len() }
+        if x[i] != y[j] { return false }
+        i += 1
+        j += 1
+    }
+}
+
+/// Whether no more than `most` letters are added, taken out or changed to make one name the other.
+priv fn is_within(a: str, b: str, most: u64) -> bool {
+    let (x,y) = (std.bytes.of_str(a),std.bytes.of_str(b))
+    let row: Vec<u64> = [i for i in 0..y.len()+1]
+    for i in 0..x.len() {
+        let slant = row[0]
+        row[0] = i+1
+        let least = i+1
+        for j in 0..y.len() {
+            let swap = slant+(if x[i] == y[j] { 0u64 } else { 1u64 })
+            slant = row[j+1]
+            row[j+1] = std.num.min(swap,std.num.min(row[j+1],row[j])+1)
+            least = std.num.min(least,row[j+1])
+        }
+        if least > most { return false }
+    }
+    row[y.len()] <= most
+}
+
+/// The last finding is as much about the nodes beside it: they are marked too.
+priv fn share(mut p: Project, at: Place) {
+    let k = p.brains[at.brain].issues.len()-1
+    p.brains[at.brain].issues[k].shared = true
+}
+
+/// What an undeclared variable does in the game, from what the nodes do with it.
+priv fn undeclared_effect(p: Project, s: Survey, x: Held) -> (str, bool) {
+    let object = scope_word(x.symbol) == "Object"
+    if x.gets.is_empty() { return ("Nothing reads the variable, so these nodes have no effect.",true) }
+    if x.sets.is_empty() && !set_blind(p,s,x) { return ("Nothing sets the variable, so it never has a value.",true) }
+    if object { return ("The first value set on one object becomes the start value for all objects.",false) }
+    ("It has no value until a node sets it.",false)
+}
+
+priv fn check_undeclared(mut p: Project, s: Survey, x: Held, users: Vec<Place>) {
+    if users.is_empty() { return }
+    let name = symbol_name(x.symbol)
+    let scope = scope_word(x.symbol)
+    let (effect,sure) = undeclared_effect(p,s,x)
+    let at = users[0]
+    let .Some(o) = twin_of(s,x) else {
+        let near = users.clone()
+        let hint = ""
+        let fix = "Add a Declare node with $scope scope."
+        if s.held.find_index({ y => !y.declares.is_empty() && symbol_part(y.symbol,2) == symbol_part(x.symbol,2) && is_like(name,symbol_name(y.symbol)) }) is .Some(k) {
+            let y = s.held[k]
+            let other = symbol_name(y.symbol)
+            if y.declares.len() > 1 { fix = "Rename one of the ${y.declares.len()} Declare nodes that have the name \"$other\"." } else { hint = " \"$other\" has a similar name. Make sure that the name is correct." }
+            if y.declares.len() > 1 { for d in y.declares { near.push(d) } }
+        }
+        found(mut p,at,"","error","variable-not-declared","No node declares \"$name\". Forge cannot build the script.$hint Fix: $fix")
+        lead(mut p,at,near)
+        share(mut p,at)
+        return
+    }
+    let y = s.held[o]
+    let there = y.declares[0]
+    let theirs = scope_word(y.symbol)
+    let near = y.declares.clone()
+    for u in users { near.push(u) }
+    if symbol_part(x.symbol,2) != symbol_part(y.symbol,2) {
+        let (mine,other) = (type_words(x.symbol),type_words(y.symbol))
+        found(mut p,at,"","error","variable-type-mismatch","Declared as $other, but used as $mine. The Declare node has no effect. $effect Fix: Replace it with a $mine Declare node${if scope == theirs { "" } else { " that has $scope scope" }}.")
+    } else if theirs == "Local" && scope == "Local" {
+        found(mut p,at,"","error","variable-scope-mismatch","Declared as Local in the brain \"${brain_name(p,there.brain)}\", but used in this brain. $effect Fix: Move the Declare node to this brain, or use Global scope on all the nodes.")
+    } else {
+        let level = if sure || y.filled { "error" } else { "warning" }
+        found(mut p,at,"",level,"variable-scope-mismatch","Declared as $theirs, but used as $scope. The Declare node has no effect. $effect Fix: ${if is_idle(y) { "Set the Declare node to $scope scope." } else { "Use the same scope on all the nodes." }}")
+    }
+    lead(mut p,at,near)
+    share(mut p,at)
+}
+
+/// Variables that do nothing: declared and left, or set and never read.
+priv fn check_idle(mut p: Project, s: Survey, x: Held) {
+    let at = x.declares[0]
+    let file = if scope_word(x.symbol) == "Local" { "" } else { " in this file" }
+    if is_idle(x) {
+        found(mut p,at,"","info","variable-unused","Nothing${file} uses this variable. Fix: Delete it if you do not need it.")
+        return
+    }
+    let node = p.brains[at.brain].nodes[at.node].clone()
+    if x.gets.is_empty() && !s.dynamic.contains(node.game.replace("Declare ","Get ")) {
+        found(mut p,at,"","info","variable-never-read","Nothing${file} reads this variable, so it has no effect.")
+        let near = x.sets.clone()
+        for u in x.bumps { near.push(u) }
+        lead(mut p,at,near)
+    }
+}
+
+/// A list that starts empty, that no node sets, and that goes nowhere it could be added to.
+priv fn check_empty_list(mut p: Project, s: Survey, x: Held) {
+    if !(symbol_part(x.symbol,2) is "object-list" | "generic-list" | "trait-list") || !x.sets.is_empty() || x.gets.is_empty() || set_blind(p,s,x) { return }
+    for d in x.declares {
+        let n = p.brains[d.brain].nodes[d.node]
+        if n.pins.any({ q => q.input && q.alias == "Initial Value" && (q.wires > 0 || q.value != "") }) { return }
+    }
+    let read = false
+    for u in x.gets {
+        let b = p.brains[u.brain]
+        for w in s.links[u.brain].out[u.node] {
+            read = true
+            let to = b.nodes[b.wires[w].to]
+            // An event passes the list on, and some nodes add to the list they are given.
+            if to.op == "trigger" { return }
+            for verb in ["Add","Combine","Insert","Remove","Replace","Set"] { if to.game.contains(verb) { return } }
+        }
+    }
+    if !read { return }
+    let local = scope_word(x.symbol) == "Local"
+    let at = x.declares[0]
+    found(mut p,at,"initial_value",if local { "warning" } else { "info" },"list-always-empty","Nothing${if local { "" } else { " in this file" }} puts an item in this list. ${if local { "It is always empty." } else { "It is empty if no other map or mode sets it." }}")
+    lead(mut p,at,x.gets)
+}
+
+/// A node that only works out a value, and no wire takes the value.
+priv fn check_result(b: Brain, l: Links, i: u64, mut out: Vec<Issue>) {
+    let n = b.nodes[i]
+    if n.kind != "data" || n.game is "" | "Identifier" || !l.out[i].is_empty() || !n.pins.any({ q => !q.input }) { return }
+    report(mut out,b,i,"","info","result-unused","Nothing uses the result of this node. Fix: Delete it if you do not need it.")
+}
+
+/// Mark the other nodes of the findings that are about all of them.
+priv fn echo_shared(mut p: Project) {
+    for b in mut p.brains { b.echoes = [] }
+    for g in 0..p.brains.len() {
+        for k in 0..p.brains[g].issues.len() {
+            if !p.brains[g].issues[k].shared { continue }
+            for (at,i) in near_places(p,p.brains[g],p.brains[g].issues[k]) {
+                let id = p.brains[at].nodes[i].id.clone()
+                p.brains[at].echoes.push(Echo { node:id, brain:g, issue:k })
+            }
+        }
+    }
+}
+
+/// Every finding that marks a node, its own first: the brain and the number of each.
+priv fn issues_on(p: Project, g: u64, id: str) -> Vec<(u64, u64)> {
+    let b = p.brains[g]
+    let out = [(g,k) for k in 0..b.issues.len() if b.issues[k].node == id]
+    for e in b.echoes { if e.node == id && e.brain < p.brains.len() && e.issue < p.brains[e.brain].issues.len() { out.push((e.brain,e.issue)) } }
+    out
+}

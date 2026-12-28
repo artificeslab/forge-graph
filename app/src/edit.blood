@@ -1,0 +1,477 @@
+namespace scope
+
+//! Everything a person can change. Each of these is one step to undo.
+
+priv fn here(a: App) -> Map<str,str> { contents_of(a.project.brains[a.at]) }
+
+
+/// Join two pins. An input and an execution output hold one wire, so an old one goes.
+priv fn join_pins(mut b: Brain, from: u64, out: u64, to: u64, into: u64) -> str {
+    let why = refusal(b,from,out,to,into)
+    if why != "" { return why }
+    let w = Wire {
+        source: b.nodes[from].id.clone(), output: b.nodes[from].pins[out].id.clone()
+        target: b.nodes[to].id.clone(), input: b.nodes[to].pins[into].id.clone()
+    }
+    let key = w.key()
+    if b.wires.any({ x => x.key() == key }) { return "" }
+    let exec = b.nodes[from].pins[out].ty == "exec"
+    b.wires.retain({ x => !(x.target == w.target && x.input == w.input) && !(exec && x.source == w.source && x.output == w.output) })
+    b.wires.push(move w)
+    drop_idle_ties(mut b)
+    ""
+}
+
+priv fn drop_idle_ties(mut b: Brain) {
+    let used = Set.new<str>()
+    for w in b.wires { for t in w.via { let _ = used.insert(t.clone()) } }
+    b.ties.retain({ t => used.contains(t.id) })
+}
+
+priv fn connect(mut a: App, from: u64, out: u64, to: u64, into: u64) {
+    let before = here(a)
+    let why = join_pins(mut a.project.brains[a.at],from,out,to,into)
+    if why != "" { say(mut a,why); return }
+    commit(mut a,before,"Connect")
+}
+
+/// Delete keys from a brain, with the wires and memberships that go with them.
+priv fn remove_keys(mut b: Brain, keys: Vec<str>) {
+    b.nodes.retain({ n => !keys.contains("n:${n.id}") })
+    let left = Set.new<str>()
+    for n in b.nodes { let _ = left.insert(n.id.clone()) }
+    b.wires.retain({ w => !keys.contains("w:${w.key()}") && left.contains(w.source) && left.contains(w.target) })
+    for w in mut b.wires { w.via.retain({ t => !keys.contains("t:$t") }) }
+    b.ties.retain({ t => !keys.contains("t:${t.id}") })
+    b.frames.retain({ f => !keys.contains("f:${f.id}") })
+    for g in mut b.groups { g.nodes.retain({ n => left.contains(n) }) }
+    b.groups.retain({ g => !keys.contains("g:${g.id}") && !g.nodes.is_empty() })
+    b.marks.retain({ m => !keys.contains("m:${m.id}") })
+    b.comments.retain({ c => !keys.contains("c:${c.id}") && !keys.contains("c:${c.parent}") && (c.node == "" || left.contains(c.node)) })
+    drop_idle_ties(mut b)
+}
+
+/// The selection, with the nodes inside any selected collapsed group.
+priv fn whole_selection(a: App) -> Vec<str> {
+    let keys = a.sel.clone()
+    for g in a.project.brains[a.at].groups {
+        if g.collapsed && keys.contains("g:${g.id}") { for id in g.nodes { keys.push("n:$id") } }
+    }
+    keys
+}
+
+priv fn delete_selection(mut a: App) {
+    let keys = whole_selection(a)
+    if keys.is_empty() { return }
+    let before = here(a)
+    remove_keys(mut a.project.brains[a.at],keys)
+    a.sel.clear()
+    a.edit = Editor {}
+    commit(mut a,before,"Delete")
+}
+
+/// Add a node of this type. With a wire waiting it's joined by its best pin.
+priv fn add_node(mut a: App, c: Catalog, def: str, name: str, reach: str) {
+    let before = here(a)
+    let id = new_id(mut a,"n")
+    let n = blank(c,id,def)
+    let x = snap(a.finder.x.to_i64())
+    let y = snap(a.finder.y.to_i64())
+    for i in 0..n.pins.len() {
+        if !n.pins[i].input { continue }
+        if name != "" && n.pins[i].ty == "identifier" { n.pins[i].value = name.clone() }
+        if reach != "" && n.pins[i].ty == "scope" { n.pins[i].value = reach.clone() }
+    }
+    n.x = x
+    n.y = y
+    let at = a.project.brains[a.at].nodes.len()
+    if a.finder.node != "" && a.project.brains[a.at].find(a.finder.node) is .Some(from) {
+        if a.project.brains[a.at].nodes[from].pin(a.finder.pin,a.finder.input) is .Some(j) {
+            let ty = a.project.brains[a.at].nodes[from].pins[j].ty.clone()
+            let best = best_pin(n,ty,!a.finder.input)
+            // The pin lands where the wire was let go.
+            if best is .Some(k) { n.y = snap(y-row_y(n.pins[k].row)) }
+            if a.finder.input { n.x = snap(x-n.w) }
+            a.project.brains[a.at].nodes.push(move n)
+            if best is .Some(k) {
+                let _ = if a.finder.input { join_pins(mut a.project.brains[a.at],at,k,from,j) } else { join_pins(mut a.project.brains[a.at],from,j,at,k) }
+            }
+        }
+    } else { a.project.brains[a.at].nodes.push(move n) }
+    a.recent.retain({ r => r != def })
+    let kept: Vec<str> = [def.clone()]
+    for r in a.recent { if kept.len() < 8 { kept.push(r.clone()) } }
+    a.recent = move kept
+    a.finder = Finder {}
+    a.sel = ["n:$id"]
+    commit(mut a,before,"Add node")
+}
+
+/// Type a value into an input.
+priv fn set_value(mut a: App, node: str, pin: str, value: str) {
+    let .Some(i) = a.project.brains[a.at].find(node) else { return }
+    let .Some(j) = a.project.brains[a.at].nodes[i].pin(pin,true) else { return }
+    if a.project.brains[a.at].nodes[i].pins[j].value == value { return }
+    let before = here(a)
+    let ty = a.project.brains[a.at].nodes[i].pins[j].ty.clone()
+    // A node pointed at one of the file's variables now names its own.
+    if ty == "identifier" || ty == "scope" { a.project.brains[a.at].nodes[i].variable = ""; a.project.brains[a.at].nodes[i].event = "" }
+    a.project.brains[a.at].nodes[i].pins[j].value = value.clone()
+    commit(mut a,before,"Set value")
+}
+
+/// A number typed as a sum is worked out: "10*60".
+priv fn number_text(text: str) -> Option<str> {
+    let t = text.trim()
+    if t == "" { return .Some("") }
+    if (try std.num.parse_f64(t)).ok() is .Some(v) { return .Some(if v == std.f64.floor(v) && std.f64.abs(v) < 1.0e15 { "${v.to_i64()}" } else { t.clone() }) }
+    for op in ["*","/","+","-"] {
+        let bits = t.split(op)
+        if bits.len() != 2 || bits[0].trim() == "" { continue }
+        let .Some(x) = (try std.num.parse_f64(bits[0].trim())).ok() else { continue }
+        let .Some(y) = (try std.num.parse_f64(bits[1].trim())).ok() else { continue }
+        let v = match op { "*" => x*y, "/" => if y == 0.0 { return .None } else { x/y }, "+" => x+y, _ => x-y }
+        return .Some(if v == std.f64.floor(v) { "${v.to_i64()}" } else { "$v" })
+    }
+    .None
+}
+
+// Copies.
+
+/// The selected nodes and the wires, groups, frames and ink among them, as a small project.
+priv fn copy_text(a: App) -> str {
+    let keys = whole_selection(a)
+    let b = a.project.brains[a.at]
+    let out = Brain { id:"copy", name:"copy" }
+    let ids = Set.new<str>()
+    for n in b.nodes { if keys.contains("n:${n.id}") { out.nodes.push(n.clone()); let _ = ids.insert(n.id.clone()) } }
+    for w in b.wires { if ids.contains(w.source) && ids.contains(w.target) { out.wires.push(w.clone()) } }
+    for t in b.ties { if out.wires.any({ w => w.via.contains(t.id) }) { out.ties.push(t.clone()) } }
+    for f in b.frames { if keys.contains("f:${f.id}") { out.frames.push(f.clone()) } }
+    for g in b.groups { if !g.nodes.is_empty() && g.nodes.all({ n => ids.contains(n) }) { out.groups.push(g.clone()) } }
+    for m in b.marks { if keys.contains("m:${m.id}") { out.marks.push(m.clone()) } }
+    if out.nodes.is_empty() && out.frames.is_empty() && out.marks.is_empty() { return "" }
+    let text = ""
+    write_brain(mut text,out)
+    text
+}
+
+/// Put copied things down with new ids, their middle at `x`, `y`.
+priv fn paste_text(mut a: App, c: Catalog, text: str, x: i64, y: i64) {
+    let .Some(doc) = (try std.json.Value.parse(text)).ok() else { return }
+    if !field(doc,"nodes").is_array() { return }
+    let names = bindings_of(std.json.Value.parse(a.project.variables) ?? .Null,std.json.Value.parse(a.project.events) ?? .Null)
+    let .Some(copy) = (try read_brain(doc,0,c,names)).ok() else { say(mut a,"Nothing to paste"); return }
+    let s = look_at(copy)
+    let .Some(r) = extent(copy,s,[]) else { return }
+    let before = here(a)
+    let dx = snap(x-(r.x+r.w/2.0).to_i64())
+    let dy = snap(y-(r.y+r.h/2.0).to_i64())
+    let ids = Map.new<str,str>()
+    a.sel.clear()
+    for i in 0..copy.nodes.len() {
+        let n = copy.nodes[i].clone()
+        let id = new_id(mut a,"n")
+        ids.insert(n.id.clone(),id.clone())
+        n.id = id.clone()
+        n.x += dx
+        n.y += dy
+        a.sel.push("n:$id")
+        a.project.brains[a.at].nodes.push(move n)
+    }
+    for t in copy.ties {
+        let id = new_id(mut a,"t")
+        ids.insert(t.id.clone(),id.clone())
+        a.project.brains[a.at].ties.push(Tie { id, x:t.x+dx, y:t.y+dy, angle:t.angle, spacing:t.spacing, level:t.level })
+    }
+    for i in 0..copy.wires.len() {
+        let w = copy.wires[i].clone()
+        w.source = ids.lookup(w.source) ?? ""
+        w.target = ids.lookup(w.target) ?? ""
+        w.via = [ids.lookup(t) ?? "" for t in w.via]
+        a.project.brains[a.at].wires.push(move w)
+    }
+    for f in copy.frames {
+        let id = new_id(mut a,"f")
+        a.sel.push("f:$id")
+        a.project.brains[a.at].frames.push(Frame { id, title:f.title.clone(), x:f.x+dx, y:f.y+dy, width:f.width, height:f.height, color:f.color.clone() })
+    }
+    for g in copy.groups {
+        let id = new_id(mut a,"g")
+        a.project.brains[a.at].groups.push(Group { id, name:g.name.clone(), nodes:[ids.lookup(n) ?? "" for n in g.nodes], collapsed:g.collapsed, x:g.x+dx, y:g.y+dy, color:g.color.clone(), note:g.note.clone() })
+    }
+    for m in copy.marks {
+        let id = new_id(mut a,"m")
+        let points = m.points.clone()
+        for i in 0..points.len() { points[i] += if i%2 == 0 { dx } else { dy } }
+        a.sel.push("m:$id")
+        let n = m.clone()
+        n.id = id
+        n.points = points
+        a.project.brains[a.at].marks.push(n)
+    }
+    commit(mut a,before,"Paste")
+}
+
+priv fn duplicate(mut a: App, c: Catalog) {
+    let text = copy_text(a)
+    if text == "" { return }
+    let s = look_at(a.project.brains[a.at])
+    let keys = whole_selection(a)
+    let .Some(r) = extent(a.project.brains[a.at],s,keys) else { return }
+    paste_text(mut a,c,text,(r.x+r.w/2.0).to_i64()+48,(r.y+r.h/2.0).to_i64()+48)
+}
+
+// Arranging.
+
+priv fn frame_selection(mut a: App) {
+    let s = look_at(a.project.brains[a.at])
+    let keys = a.sel.clone()
+    if keys.is_empty() { return }
+    let .Some(r) = extent(a.project.brains[a.at],s,keys) else { return }
+    let before = here(a)
+    let id = new_id(mut a,"f")
+    a.project.brains[a.at].frames.push(Frame { id:id.clone(), title:"", x:snap(r.x.to_i64()-32), y:snap(r.y.to_i64()-56), width:snap(r.w.to_i64()+64), height:snap(r.h.to_i64()+88) })
+    a.sel = ["f:$id"]
+    a.edit = Editor { kind:"frame", key:"f:$id" }
+    commit(mut a,before,"Frame")
+}
+
+priv fn group_selection(mut a: App) {
+    let picked = a.chosen()
+    if picked.len() < 2 { say(mut a,"Select two or more nodes"); return }
+    let before = here(a)
+    let id = new_id(mut a,"g")
+    let ids = [a.project.brains[a.at].nodes[i].id.clone() for i in picked]
+    let x = std.i64.MAX
+    let y = std.i64.MAX
+    for i in picked {
+        x = std.num.min(x,a.project.brains[a.at].nodes[i].x)
+        y = std.num.min(y,a.project.brains[a.at].nodes[i].y)
+    }
+    // A node is in one group at a time.
+    for i in 0..a.project.brains[a.at].groups.len() { a.project.brains[a.at].groups[i].nodes.retain({ n => !ids.contains(n) }) }
+    a.project.brains[a.at].groups.retain({ g => !g.nodes.is_empty() })
+    a.project.brains[a.at].groups.push(Group { id:id.clone(), name:"Group", nodes:ids, collapsed:true, x, y })
+    a.sel = ["g:$id"]
+    a.edit = Editor { kind:"group", key:"g:$id", text:"Group" }
+    commit(mut a,before,"Group")
+}
+
+/// Fold a group up, or open it where it now stands.
+priv fn toggle_group(mut a: App, id: str) {
+    let .Some(g) = a.project.brains[a.at].groups.find_index({ g => g.id == id }) else { return }
+    let before = here(a)
+    let s = look_at(a.project.brains[a.at])
+    if !a.project.brains[a.at].groups[g].collapsed {
+        a.project.brains[a.at].groups[g].x = s.boxes[g].x.to_i64()+20
+        a.project.brains[a.at].groups[g].y = s.boxes[g].y.to_i64()+54
+        a.project.brains[a.at].groups[g].collapsed = true
+    } else {
+        let left = std.i64.MAX
+        let top = std.i64.MAX
+        let ids = a.project.brains[a.at].groups[g].nodes.clone()
+        for n in a.project.brains[a.at].nodes { if ids.contains(n.id) { left = std.num.min(left,n.x); top = std.num.min(top,n.y) } }
+        let dx = a.project.brains[a.at].groups[g].x-left
+        let dy = a.project.brains[a.at].groups[g].y-top
+        for i in 0..a.project.brains[a.at].nodes.len() {
+            if ids.contains(a.project.brains[a.at].nodes[i].id) { a.project.brains[a.at].nodes[i].x += dx; a.project.brains[a.at].nodes[i].y += dy }
+        }
+        a.project.brains[a.at].groups[g].collapsed = false
+    }
+    a.sel = ["g:$id"]
+    commit(mut a,before,"Group")
+}
+
+priv fn ungroup(mut a: App) {
+    let before = here(a)
+    let picked = a.sel.clone()
+    let next = Vec.new<str>()
+    for g in a.project.brains[a.at].groups { if picked.contains("g:${g.id}") { for n in g.nodes { next.push("n:$n") } } }
+    a.project.brains[a.at].groups.retain({ g => !picked.contains("g:${g.id}") })
+    a.sel = move next
+    commit(mut a,before,"Ungroup")
+}
+
+priv fn tidy_selection(mut a: App) {
+    let before = here(a)
+    let picked = a.chosen()
+    let only = if picked.len() > 1 { picked } else { Vec.new<u64>() }
+    tidy(mut a.project.brains[a.at],only)
+    a.project.brains[a.at].ties.clear()
+    for i in 0..a.project.brains[a.at].wires.len() { a.project.brains[a.at].wires[i].via.clear() }
+    commit(mut a,before,"Tidy")
+}
+
+/// Wire the selected nodes left to right: execution first, then each empty input from the
+/// nearest node before it with the same type.
+priv fn auto_connect(mut a: App) {
+    let picked = a.chosen()
+    if picked.len() < 2 { return }
+    let before = here(a)
+    let b = a.project.brains[a.at].clone()
+    picked.sort_by({ i, j => std.Ord.cmp((b.nodes[i].x,b.nodes[i].y),(b.nodes[j].x,b.nodes[j].y)) })
+    let last: Option<u64> = .None
+    for i in picked {
+        let into = b.nodes[i].pins.find_index({ p => p.input && p.ty == "exec" })
+        if last is .Some(l) && into is .Some(q) && b.nodes[i].pins[q].wires == 0 {
+            if b.nodes[l].pins.find_index({ p => !p.input && p.ty == "exec" && p.wires == 0 }) is .Some(o) {
+                let _ = join_pins(mut b,l,o,i,q)
+                settle(mut b)
+            }
+        }
+        if b.nodes[i].pins.any({ p => !p.input && p.ty == "exec" }) { last = .Some(i) }
+    }
+    for k in 0..picked.len() {
+        let i = picked[k]
+        for q in 0..b.nodes[i].pins.len() {
+            let p = b.nodes[i].pins[q].clone()
+            if !p.input || p.property || p.wires > 0 || p.value != "" || (p.ty is "exec" | "any" | "any_list") { continue }
+            if p.alias == "Object" && b.nodes[i].symbol != "" && !b.nodes[i].symbol.starts_with("variable/Object/") { continue }
+            let best: i64 = 0
+            let found: Option<(u64, u64)> = .None
+            for back in 0..k {
+                let j = picked[k-1-back]
+                for o in 0..b.nodes[j].pins.len() {
+                    let out = b.nodes[j].pins[o].clone()
+                    let quality = match_quality(out.ty,p.ty)
+                    if out.input || out.ty == "exec" || quality < 2 { continue }
+                    let same = std.text.lower(out.label) == std.text.lower(p.label)
+                    if !p.required && !same && !(b.nodes[j].kind == "data" && out.wires == 0) { continue }
+                    let score = quality.to_i64()*100-(back.to_i64()+1)*10+(if same { 5i64 } else { 0i64 })
+                    if score > best { best = score; found = .Some((j,o)) }
+                }
+            }
+            if found is .Some((j,o)) {
+                let _ = join_pins(mut b,j,o,i,q)
+                settle(mut b)
+            }
+        }
+    }
+    a.project.brains[a.at] = move b
+    commit(mut a,before,"Connect")
+}
+
+/// Put a tie on these wires. `angle` is the way it runs.
+priv fn add_tie(mut a: App, wires: Vec<u64>, x: f64, y: f64, angle: i64) {
+    if wires.is_empty() { return }
+    let before = here(a)
+    let s = look_at(a.project.brains[a.at])
+    let id = new_id(mut a,"t")
+    let legs = [nearest(curves(a.project.brains[a.at],s,i),x,y).0 for i in wires]
+    a.project.brains[a.at].ties.push(Tie { id:id.clone(), x:x.to_i64(), y:y.to_i64(), angle })
+    for k in 0..wires.len() {
+        let via = a.project.brains[a.at].wires[wires[k]].via.clone()
+        via.insert(std.num.min(legs[k],via.len()),id.clone()) ?? ()
+        a.project.brains[a.at].wires[wires[k]].via = move via
+    }
+    a.sel = ["t:$id"]
+    commit(mut a,before,"Tie")
+}
+
+/// Turn the picked ties by a step, or spread their wires.
+priv fn shape_ties(mut a: App, turn: i64, spread: f64) {
+    let before = here(a)
+    let s = look_at(a.project.brains[a.at])
+    for i in 0..a.project.brains[a.at].ties.len() {
+        if !a.sel.contains("t:${a.project.brains[a.at].ties[i].id}") { continue }
+        if turn != 0 { a.project.brains[a.at].ties[i].angle = (eighth(s.cables[i].dx,s.cables[i].dy)+turn+360)%360 }
+        if spread != 0.0 { a.project.brains[a.at].ties[i].spacing = std.num.clamp(a.project.brains[a.at].ties[i].gap()+spread,2.0,40.0) }
+    }
+    commit(mut a,before,if turn != 0 { "Turn tie" } else { "Space tie" })
+}
+
+/// Finish typing a name, a note or words on the canvas.
+priv fn finish_edit(mut a: App) {
+    let e = std.mem.replace(mut a.edit,Editor {})
+    if e.kind == "" { return }
+    a.stale = true
+    let name = e.text.trim()
+    if e.kind is "name" | "start" | "brain" {
+        if e.kind == "start" { set_start(mut a,e.key,name); return }
+        if name == "" { return }
+        if e.kind == "name" { if name != name_of(a,e.key) { edit_name(mut a,e.key,"name",name) }; return }
+        let before = whole(a)
+        for b in mut a.project.brains { if b.id == e.key { b.name = name.clone() } }
+        commit_whole(mut a,before,"Rename brain")
+        return
+    }
+    let id = if e.key.len() > 2 { e.key[2..e.key.len()].clone() } else { "" }
+    let before = here(a)
+    let at = a.at
+    match e.kind {
+        "value" => {
+            let .Some(i) = a.project.brains[at].find(id) else { return }
+            let .Some(j) = a.project.brains[at].nodes[i].pin(e.pin,true) else { return }
+            let text = e.text.clone()
+            if a.project.brains[at].nodes[i].pins[j].editor == "Number" {
+                let .Some(n) = number_text(e.text) else { say(mut a,"${e.text} isn't a number"); return }
+                text = n
+            } else if a.project.brains[at].nodes[i].pins[j].editor == "Vector3" {
+                let bits = e.text.split(",")
+                if bits.len() == 3 {
+                    let x = std.num.parse_f64(bits[0].trim()) ?? 0.0
+                    let y = std.num.parse_f64(bits[1].trim()) ?? 0.0
+                    let z = std.num.parse_f64(bits[2].trim()) ?? 0.0
+                    text = "{\"x\":$x,\"y\":$y,\"z\":$z}"
+                }
+            }
+            set_value(mut a,id,e.pin,text)
+            return
+        }
+        "note" => { if a.project.brains[at].find(id) is .Some(i) { a.project.brains[at].nodes[i].note = e.text.trim() } }
+        "frame" => { if a.project.brains[at].frames.find_index({ f => f.id == id }) is .Some(i) { a.project.brains[at].frames[i].title = e.text.trim() } }
+        "group" => { if a.project.brains[at].groups.find_index({ g => g.id == id }) is .Some(i) { if e.text.trim() != "" { a.project.brains[at].groups[i].name = e.text.trim() } } }
+        "mark" => {
+            if a.project.brains[at].marks.find_index({ m => m.id == id }) is .Some(i) {
+                if e.text.trim() == "" { let _ = a.project.brains[at].marks.try_remove(i); a.sel.clear() } else { a.project.brains[at].marks[i].text = e.text.clone() }
+            } else if e.text.trim() != "" {
+                let m = drawn(a,id,"text",[a.finder.x.to_i64(),a.finder.y.to_i64()])
+                m.text = e.text.clone()
+                a.project.brains[at].marks.push(m)
+            }
+        }
+        _ => {}
+    }
+    commit(mut a,before,"Edit text")
+}
+
+/// Colour the selection's frames, groups, notes and ink.
+priv fn recolor(mut a: App, name: str) {
+    let before = here(a)
+    let at = a.at
+    for i in 0..a.project.brains[at].frames.len() { if a.sel.contains("f:${a.project.brains[at].frames[i].id}") { a.project.brains[at].frames[i].color = name.clone() } }
+    for i in 0..a.project.brains[at].groups.len() { if a.sel.contains("g:${a.project.brains[at].groups[i].id}") { a.project.brains[at].groups[i].color = name.clone() } }
+    for i in 0..a.project.brains[at].marks.len() { if a.sel.contains("m:${a.project.brains[at].marks[i].id}") { a.project.brains[at].marks[i].color = name.clone() } }
+    for i in 0..a.project.brains[at].nodes.len() { if a.sel.contains("n:${a.project.brains[at].nodes[i].id}") { a.project.brains[at].nodes[i].tone = name.clone() } }
+    commit(mut a,before,"Color")
+}
+
+// Comments.
+
+priv fn post_comment(mut a: App, text: str) {
+    let t = text.trim()
+    if t == "" { return }
+    let key = a.sel.get_cloned(0) ?? ""
+    let before = here(a)
+    let id = new_id(mut a,"c")
+    let c = Comment { id:id.clone(), author:a.me.name.clone(), color:a.me.color.clone(), text:t, time:a.now }
+    if a.edit.kind == "comment" {
+        if a.edit.key.starts_with("n:") { c.node = a.edit.key[2..a.edit.key.len()].clone() } else { c.x = a.finder.x.to_i64(); c.y = a.finder.y.to_i64() }
+        a.edit = Editor {}
+        a.project.brains[a.at].comments.push(move c)
+        a.sel = ["c:$id"]
+    } else if key.starts_with("c:") {
+        c.parent = key[2..key.len()].clone()
+        a.project.brains[a.at].comments.push(move c)
+    } else { return }
+    commit(mut a,before,"Comment")
+}
+
+priv fn resolve_comment(mut a: App, id: str) {
+    let .Some(i) = a.project.brains[a.at].comments.find_index({ c => c.id == id }) else { return }
+    let before = here(a)
+    a.project.brains[a.at].comments[i].done = !a.project.brains[a.at].comments[i].done
+    if a.project.brains[a.at].comments[i].done { a.sel.clear() }
+    commit(mut a,before,"Resolve")
+}

@@ -1,0 +1,352 @@
+namespace scope
+
+//! Where everything is: collapsed groups with their pins, the ends of each wire, and what
+//! is under the pointer.
+
+/// A pin on a collapsed group, standing in for the pins inside it that wires cross to.
+priv struct Port {
+    group: u64
+    input: bool
+    row: i64
+    /// A pin inside the group that it stands for.
+    node: u64
+    pin: u64
+    label: str
+    ty: str
+    color: u32
+    list: bool
+}
+
+@derive(Copy)
+priv struct Ends {
+    drawn: bool
+    x: f64
+    y: f64
+    u: f64
+    v: f64
+}
+
+priv struct Scene {
+    /// The collapsed group each node is folded into.
+    folded: Vec<Option<u64>>
+    ports: Vec<Port>
+    /// Where each group is, open or collapsed.
+    boxes: Vec<Rect>
+    ends: Vec<Ends>
+    /// Each tie's bundle, in the ties' order.
+    cables: Vec<Cable>
+}
+
+priv fn look_at(b: Brain) -> Scene {
+    let s = Scene { folded:Vec.filled<Option<u64>>(b.nodes.len(),.None), ports:[], boxes:[], ends:[], cables:[] }
+    for g in 0..b.groups.len() {
+        let inside: Option<Rect> = .None
+        for id in b.groups[g].nodes {
+            let .Some(i) = b.find(id) else { continue }
+            if b.groups[g].collapsed { s.folded[i] = .Some(g) }
+            let r = node_rect(b.nodes[i])
+            inside = .Some(if inside is .Some(o) { o.join(r) } else { r })
+        }
+        let r = inside ?? Rect { x:b.groups[g].x.to_f64(), y:b.groups[g].y.to_f64(), w:220.0, h:80.0 }
+        s.boxes.push(Rect { x:r.x-20.0, y:r.y-20.0-34.0, w:r.w+40.0, h:r.h+40.0+34.0 })
+    }
+    for w in b.wires {
+        if !w.whole { s.ends.push(Ends { drawn:false, x:0.0, y:0.0, u:0.0, v:0.0 }); continue }
+        let a = s.folded[w.from]
+        let z = s.folded[w.to]
+        if a is .Some(g) && z is .Some(h) && g == h { s.ends.push(Ends { drawn:false, x:0.0, y:0.0, u:0.0, v:0.0 }); continue }
+        let from = if a is .Some(g) { port(mut s,b,g,w,false) } else { 0 }
+        let to = if z is .Some(g) { port(mut s,b,g,w,true) } else { 0 }
+        let n = b.nodes[w.from]
+        let t = b.nodes[w.to]
+        let e = Ends {
+            drawn: true
+            x: (n.x+n.w).to_f64(), y: (n.y+row_y(n.pins[w.out].row)).to_f64()
+            u: t.x.to_f64(), v: (t.y+row_y(t.pins[w.into].row)).to_f64()
+        }
+        // The group's own place isn't known until all its pins are, so keep the row for now.
+        if a.is_some() { e.x = 1.0e9; e.y = from.to_f64() }
+        if z.is_some() { e.u = 1.0e9; e.v = to.to_f64() }
+        s.ends.push(e)
+    }
+    for g in 0..b.groups.len() {
+        if !b.groups[g].collapsed { continue }
+        let rows: i64 = 0
+        for p in s.ports { if p.group == g { rows = std.num.max(rows,p.row+1) } }
+        let title = text_width(b.groups[g].name,13.0,true)+92.0
+        s.boxes[g] = Rect { x:b.groups[g].x.to_f64(), y:b.groups[g].y.to_f64(), w:std.num.clamp(title,220.0,420.0), h:(38+24*rows).to_f64() }
+    }
+    for i in 0..s.ends.len() {
+        if !s.ends[i].drawn { continue }
+        if s.ends[i].x == 1.0e9 && s.folded[b.wires[i].from] is .Some(g) {
+            s.ends[i].x = s.boxes[g].right()
+            s.ends[i].y = s.boxes[g].y + row_y(s.ends[i].y.to_i64()).to_f64()
+        }
+        if s.ends[i].u == 1.0e9 && s.folded[b.wires[i].to] is .Some(g) {
+            s.ends[i].u = s.boxes[g].x
+            s.ends[i].v = s.boxes[g].y + row_y(s.ends[i].v.to_i64()).to_f64()
+        }
+    }
+    s.cables = lay_cables(b,s.ends)
+    s
+}
+
+/// The row of a group's pin for this wire. One output feeding several inputs is one pin.
+priv fn port(mut s: Scene, b: Brain, g: u64, w: Wire, input: bool) -> i64 {
+    let node = if input { w.to } else { w.from }
+    let pin = if input { w.into } else { w.out }
+    let row: i64 = 0
+    for p in s.ports {
+        if p.group != g || p.input != input { continue }
+        if p.node == node && p.pin == pin { return p.row }
+        row += 1
+    }
+    let q = b.nodes[node].pins[pin]
+    let label = if q.label == "" { b.nodes[node].title.clone() } else { q.label.clone() }
+    s.ports.push(Port { group:g, input, row, node, pin, label, ty:q.ty.clone(), color:q.color, list:q.list })
+    row
+}
+
+/// What's under the pointer.
+priv struct Hit {
+    /// "", pin, value, node, tie, turn, spread, port, group, bar, wire, frame, edge, mark, note, comment or map.
+    kind: str = ""
+    key: str = ""
+    node: u64 = 0
+    pin: u64 = 0
+}
+
+priv fn comment_spot(b: Brain, s: Scene, c: Comment) -> Option<(f64, f64)> {
+    if c.parent != "" { return .None }
+    if c.node == "" { return .Some((c.x.to_f64(),c.y.to_f64())) }
+    let .Some(i) = b.find(c.node) else { return .None }
+    if s.folded[i] is .Some(g) { return .Some((s.boxes[g].right(),s.boxes[g].y)) }
+    let r = node_rect(b.nodes[i])
+    .Some((r.right(),r.y))
+}
+
+/// The size of a comment's marker on the screen.
+priv const DOT: f64 = 13.0
+
+priv fn hit(a: App, s: Scene, sx: f64, sy: f64) -> Hit {
+    let b = a.project.brains[a.at]
+    let cam = a.camera()
+    let x = a.gx(sx)
+    let y = a.gy(sy)
+    for i in 0..b.comments.len() {
+        if comment_spot(b,s,b.comments[i]) is .Some((u,v)) {
+            let dx = (u-cam.x)*cam.z-sx+2.0
+            let dy = (v-cam.y)*cam.z-sy-6.0
+            if dx*dx+dy*dy <= DOT*DOT { return Hit { kind:"comment", key:"c:${b.comments[i].id}" } }
+        }
+    }
+    if cam.z >= a.far_at {
+        if pin_at(b,s,x,y,std.num.max(11.0,9.0/cam.z)) is .Some((n,p)) { return Hit { kind:"pin", key:"n:${b.nodes[n].id}", node:n, pin:p } }
+    }
+    for i in 0..b.nodes.len() {
+        let at = b.nodes.len()-1-i
+        if s.folded[at].is_some() { continue }
+        let n = b.nodes[at]
+        if note_rect(n,cam.z) is .Some(r) && r.has(x,y) { return Hit { kind:"note", key:"n:${n.id}", node:at } }
+        if !node_rect(n).has(x,y) { continue }
+        if cam.z >= std.num.max(a.far_at,0.35) {
+            for p in 0..n.pins.len() {
+                if value_rect(n,p) is .Some(r) && r.has(x,y) { return Hit { kind:"value", key:"n:${n.id}", node:at, pin:p } }
+            }
+        }
+        return Hit { kind:"node", key:"n:${n.id}", node:at }
+    }
+    for g in 0..b.groups.len() {
+        if b.groups[g].collapsed && s.boxes[g].has(x,y) { return Hit { kind:"group", key:"g:${b.groups[g].id}", node:g } }
+    }
+    for i in 0..b.marks.len() {
+        let at = b.marks.len()-1-i
+        if on_mark(b.marks[at],x,y,8.0/cam.z) { return Hit { kind:"mark", key:"m:${b.marks[at].id}", node:at } }
+    }
+    for t in 0..b.ties.len() {
+        let k = s.cables[t]
+        if k.seats.is_empty() { continue }
+        let (u,v) = (x-k.x,y-k.y)
+        if a.picked("t:${b.ties[t].id}") {
+            let (px,py) = (KNOB/cam.z*k.dx,KNOB/cam.z*k.dy)
+            if std.f64.abs(u-px) < 8.0/cam.z && std.f64.abs(v-py) < 8.0/cam.z { return Hit { kind:"turn", key:"t:${b.ties[t].id}", node:t } }
+            let past = std.f64.abs(v*k.dx-u*k.dy)-k.half-4.0-6.0/cam.z
+            if k.seats.len() > 1 && std.f64.abs(past) < 7.0/cam.z && std.f64.abs(u*k.dx+v*k.dy) < 7.0/cam.z { return Hit { kind:"spread", key:"t:${b.ties[t].id}", node:t } }
+        }
+        if std.f64.abs(u*k.dx+v*k.dy) < 8.0/cam.z && std.f64.abs(v*k.dx-u*k.dy) < k.half+std.num.max(8.0,8.0/cam.z) { return Hit { kind:"tie", key:"t:${b.ties[t].id}", node:t } }
+    }
+    let near = 8.0/cam.z
+    let found = b.wires.len()
+    for i in 0..b.wires.len() {
+        if !s.ends[i].drawn { continue }
+        let d = distance(curves(b,s,i),x,y)
+        if d < near { near = d; found = i }
+    }
+    if found < b.wires.len() { return Hit { kind:"wire", key:"w:${b.wires[found].key()}", node:found } }
+    for i in 0..b.frames.len() {
+        let at = b.frames.len()-1-i
+        let f = frame_rect(b.frames[at])
+        if std.f64.abs(x-f.right()) < 12.0/cam.z && std.f64.abs(y-f.bottom()) < 12.0/cam.z { return Hit { kind:"edge", key:"f:${b.frames[at].id}", node:at } }
+        if x >= f.x && x <= f.right() && y >= f.y && y <= f.y+std.num.max(30.0,20.0/cam.z) { return Hit { kind:"frame", key:"f:${b.frames[at].id}", node:at } }
+    }
+    for g in 0..b.groups.len() {
+        let r = s.boxes[g]
+        let bar = Rect { x:r.x, y:r.y, w:r.w, h:34.0 }
+        if !b.groups[g].collapsed && bar.has(x,y) { return Hit { kind:"bar", key:"g:${b.groups[g].id}", node:g } }
+    }
+    Hit {}
+}
+
+priv fn frame_rect(f: Frame) -> Rect { Rect { x:f.x.to_f64(), y:f.y.to_f64(), w:f.width.to_f64(), h:f.height.to_f64() } }
+
+/// The pin whose socket is nearest, on a node or a collapsed group.
+priv fn pin_at(b: Brain, s: Scene, x: f64, y: f64, room: f64) -> Option<(u64, u64)> {
+    let best = room*room
+    let found: Option<(u64, u64)> = .None
+    for i in 0..b.nodes.len() {
+        if s.folded[i].is_some() { continue }
+        let n = b.nodes[i]
+        if y < n.y.to_f64()-room || y > (n.y+n.h).to_f64()+room || x < n.x.to_f64()-room || x > (n.x+n.w).to_f64()+room { continue }
+        for p in 0..n.pins.len() {
+            if n.pins[p].property { continue }
+            let dx = pin_x(node_rect(n),n.pins[p].input)-x
+            let dy = (n.y+row_y(n.pins[p].row)).to_f64()-y
+            if dx*dx+dy*dy < best { best = dx*dx+dy*dy; found = .Some((i,p)) }
+        }
+    }
+    for p in s.ports {
+        let r = s.boxes[p.group]
+        let dx = pin_x(r,p.input)-x
+        let dy = r.y+row_y(p.row).to_f64()-y
+        if dx*dx+dy*dy < best { best = dx*dx+dy*dy; found = .Some((p.node,p.pin)) }
+    }
+    found
+}
+
+/// Where an input's value is typed, in the graph.
+priv fn value_rect(n: Node, p: u64) -> Option<Rect> {
+    let pin = n.pins[p]
+    if !pin.input || pin.ty == "exec" || pin.wires > 0 || pin.row < 0 || (pin.editor == "None" && pin.value == "") { return .None }
+    let y = (n.y+row_y(pin.row)).to_f64()
+    let from = n.x.to_f64() + (if pin.property { 12.0 } else { LABEL }) + label_room(pin)
+    if pin.editor == "Boolean" { return .Some(Rect { x:from, y:y-7.0, w:26.0, h:14.0 }) }
+    let until = n.x.to_f64()+n.w.to_f64()*0.92
+    for o in n.pins {
+        if !o.input && o.row == pin.row { until = (n.x+n.w).to_f64()-LABEL-14.0-text_width(o.label,12.0,o.ty == "exec") }
+    }
+    .Some(Rect { x:from, y:y-9.0, w:std.num.max(std.num.min(value_width(n,pin),until-from),24.0), h:18.0 })
+}
+
+/// The author's comment on a node: a card above it, readable at any zoom.
+priv fn note_rect(n: Node, z: f64) -> Option<Rect> {
+    if n.note == "" { return .None }
+    let k = std.num.max(1.0,0.9/z)
+    let room = std.num.max(n.w.to_f64()/k,220.0)-20.0
+    let lines = wrap(n.note,12.0,room)
+    let w: f64 = 0.0
+    for line in lines { w = std.num.max(w,text_width(line,12.0,false)) }
+    let h = lines.len().to_f64()*16.0+10.0
+    .Some(Rect { x:n.x.to_f64(), y:n.y.to_f64()-(h+6.0)*k, w:(w+20.0)*k, h:h*k })
+}
+
+priv fn mark_rect(m: Mark) -> Rect {
+    let r = Rect { x:m.points[0].to_f64(), y:m.points[1].to_f64(), w:0.0, h:0.0 }
+    let i: u64 = 2
+    while i+1 < m.points.len() {
+        r = r.join(Rect { x:m.points[i].to_f64(), y:m.points[i+1].to_f64(), w:0.0, h:0.0 })
+        i += 2
+    }
+    if m.kind == "text" {
+        let size = (m.size*6).to_f64()
+        let lines = m.text.split("\n")
+        for line in lines { r.w = std.num.max(r.w,text_width(line,size,!m.light)) }
+        r.h = lines.len().to_f64()*size*1.25
+    }
+    r
+}
+
+priv fn on_mark(m: Mark, x: f64, y: f64, room: f64) -> bool {
+    let r = mark_rect(m)
+    let reach = room + m.size.to_f64()
+    if !r.grow(reach).has(x,y) { return false }
+    match m.kind {
+        "text" => true
+        "box" | "ellipse" if m.fill == "solid" => r.has(x,y)
+        "box" => !r.grow(-reach).has(x,y) || r.w < reach*2.0 || r.h < reach*2.0
+        "ellipse" => {
+            let rx = std.num.max(r.w/2.0,1.0)
+            let ry = std.num.max(r.h/2.0,1.0)
+            let ex = (x-r.x-rx)/rx
+            let ey = (y-r.y-ry)/ry
+            std.f64.abs(std.f64.sqrt(ex*ex+ey*ey)-1.0)*std.num.min(rx,ry) < reach
+        }
+        _ => {
+            let i: u64 = 0
+            while i+3 < m.points.len() {
+                if to_segment(x,y,m.points[i].to_f64(),m.points[i+1].to_f64(),m.points[i+2].to_f64(),m.points[i+3].to_f64()) < reach { return true }
+                i += 2
+            }
+            false
+        }
+    }
+}
+
+/// Everything in the brain, or .None when it's empty.
+priv fn extent(b: Brain, s: Scene, only: Vec<str>) -> Option<Rect> {
+    let out: Option<Rect> = .None
+    let rects = Vec.new<Rect>()
+    let all = only.is_empty()
+    for i in 0..b.nodes.len() { if s.folded[i].is_none() && (all || only.contains("n:${b.nodes[i].id}")) { rects.push(node_rect(b.nodes[i])) } }
+    for g in 0..b.groups.len() { if all || only.contains("g:${b.groups[g].id}") { rects.push(s.boxes[g]) } }
+    for f in b.frames { if all || only.contains("f:${f.id}") { rects.push(frame_rect(f)) } }
+    for m in b.marks { if all || only.contains("m:${m.id}") { rects.push(mark_rect(m)) } }
+    for r in rects { out = .Some(if out is .Some(o) { o.join(r) } else { r }) }
+    out
+}
+
+/// The part of the window no panel covers.
+priv fn open_area(a: App) -> Rect {
+    let left = side_room(a)
+    let right = if a.sel.is_empty() { 24.0 } else { 344.0 }
+    if a.w < 900.0 { return Rect { x:16.0, y:64.0, w:a.w-32.0, h:a.h-140.0 } }
+    Rect { x:left, y:64.0, w:a.w-left-right, h:a.h-64.0-84.0 }
+}
+
+pub fn fit(mut a: App, only: Vec<str>, most: f64) {
+    if a.project.brains.is_empty() { return }
+    let s = look_at(a.project.brains[a.at])
+    let .Some(r) = extent(a.project.brains[a.at],s,only) else { a.cameras[a.at] = Camera { x:-a.w/2.0, y:-a.h/2.0, z:1.0 }; return }
+    let v = open_area(a)
+    let z = std.num.clamp(std.num.min((v.w-60.0)/std.num.max(r.w,1.0),(v.h-60.0)/std.num.max(r.h,1.0)),0.03,most)
+    a.cameras[a.at] = Camera { x:r.x+r.w/2.0-(v.x+v.w/2.0)/z, y:r.y+r.h/2.0-(v.y+v.h/2.0)/z, z }
+}
+
+/// The first look at a brain: all of it when that's readable, else its first event at a size
+/// that is.
+priv fn look_first(mut a: App) {
+    if a.project.brains.is_empty() || (a.fitted.get_cloned(a.at) ?? true) { return }
+    a.fitted[a.at] = true
+    fit(mut a,[],1.0)
+    if a.camera().z >= 0.55 { return }
+    let b = a.project.brains[a.at]
+    let first = 0
+    for i in 0..b.nodes.len() {
+        let n = b.nodes[i]
+        let o = b.nodes[first]
+        if (n.kind == "event") == (o.kind == "event") {
+            if n.x+n.y < o.x+o.y { first = i }
+        } else if n.kind == "event" { first = i }
+    }
+    let v = open_area(a)
+    a.cameras[a.at] = Camera { x:b.nodes[first].x.to_f64()-(v.x+40.0)/0.8, y:b.nodes[first].y.to_f64()-(v.y+v.h*0.25)/0.8, z:0.8 }
+}
+
+/// Bring one thing to the middle, and closer when it's too small to read.
+priv fn reveal(mut a: App, key: str) {
+    let s = look_at(a.project.brains[a.at])
+    let keys: Vec<str> = [key.clone()]
+    let .Some(r) = extent(a.project.brains[a.at],s,keys) else { return }
+    let z = std.num.max(a.camera().z,0.75)
+    let v = open_area(a)
+    a.cameras[a.at] = Camera { x:r.x+r.w/2.0-(v.x+v.w/2.0)/z, y:r.y+r.h/2.0-(v.y+v.h/2.0)/z, z }
+}

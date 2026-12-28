@@ -1,0 +1,83 @@
+namespace server
+
+//! Ask, answered by the host's own model: any server that speaks OpenAI's chat API, which is
+//! most of them, one running at home too. The model gets the same tools as one that connects
+//! over MCP, and answers in the comment's thread.
+
+priv const ROUNDS: u64 = 20
+
+/// The tools as the chat API lists them.
+pub fn functions() -> str {
+    let all = std.json.Value.parse(scope.agent_tools()) ?? .Null
+    let out = Vec.new<str>()
+    for i in 0..all.len() {
+        let t = all.at(i) ?? .Null
+        out.push("{\"type\":\"function\",\"function\":{\"name\":${std.json.encode(read(t,"name"))},\"description\":${std.json.encode(read(t,"description"))},\"parameters\":${(t.get("inputSchema") ?? .Null).encode()}}}")
+    }
+    "[${std.text.join(out,",")}]"
+}
+
+priv fn message(role: str, text: str) -> str { "{\"role\":\"$role\",\"content\":${std.json.encode(text)}}" }
+
+/// One turn: the model's message, or why there is none. The key goes in on curl's input, where
+/// a list of the machine's programs doesn't show it.
+priv fn chat(root: str, messages: Vec<str>) -> std.Result<std.json.Value, str> needs { std.sys.Host } {
+    let url = std.sys.Env.var("LLM_URL") ?? ""
+    let key = std.sys.Env.var("LLM_KEY") ?? ""
+    let model = std.sys.Env.var("LLM_MODEL") ?? ""
+    let path = "$root/waypoint/${token()}.file"
+    defer { std.sys.Fs.remove(path) ?? () }
+    let wrote: Option<()> = try std.sys.Fs.write(path,std.bytes.of_str("{\"model\":${std.json.encode(model)},\"messages\":[${std.text.join(messages,",")}],\"tools\":${functions()}}"))
+    if wrote.is_none() { return .Err("The server couldn't write") }
+    let cmd = std.sys.argv_command(["curl","-q","--silent","--show-error","--max-time","300","-K","-"])
+    cmd.stdout = std.sys.Stream.Capture
+    let started: Option<std.sys.PipeChild> = try std.sys.spawn_stdin(cmd)
+    let .Some(child) = started else { return .Err("curl isn't installed on the server") }
+    let set = "url = ${std.json.encode("${if url.ends_with("/") { url[0..url.len()-1].clone() } else { url.clone() }}/chat/completions")}\nheader = \"Content-Type: application/json\"\ndata-binary = ${std.json.encode("@$path")}\n"
+    if key != "" { set.push("header = ${std.json.encode("Authorization: Bearer $key")}\n") }
+    let sent: Option<()> = try child.write_all(std.bytes.of_str(set))
+    child.close_stdin()
+    let got = std.bytes.Bytes.new()
+    while sent.is_some() && got.len() < MOST_SAID { let more: Option<u64> = try child.read_some(mut got); if (more ?? 0) == 0 { break } }
+    child.abort()
+    let reply = std.json.Value.parse(got.to_str() ?? "") ?? .Null
+    let choices = reply.get("choices") ?? .Null
+    if choices.len() == 0 {
+        let why = read(reply.get("error") ?? .Null,"message")
+        return .Err(if why == "" { "The model's server gave no answer" } else { why })
+    }
+    .Ok(((choices.at(0) ?? .Null).get("message")) ?? .Null)
+}
+
+/// Answer the comment `j.question`.
+priv fn ask_model(j: Job, c: scope.Catalog) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    let a = sit(j,c)?
+    let task = scope.asked_text(a,j.question)
+    if task == "" { say(Said { text:"That comment is gone", bad:true })?; return }
+    say(Said { me:a.me.clone() })?
+    let (overview,_) = scope.agent_do(mut a,c,"overview",.Null)
+    let messages: Vec<str> = [
+        message("system","${scope.agent_guide()}\n\nYou were asked in a comment's thread. Look with the tools before you answer. Your last message is posted there as the reply, so don't also use the comment tool for it. Keep it under 150 words, in plain text: what goes wrong, which nodes prove it (like B1:N4), and the smallest fix. Only edit if you were asked to fix it."),
+        message("user","$overview\n\n$task")
+    ]
+    let answer = ""
+    for round in 0..ROUNDS {
+        let m = match chat(j.root,messages) { .Ok(v) => v, .Err(why) => { answer = "The model couldn't answer: $why"; break } }
+        let calls = m.get("tool_calls") ?? .Null
+        if !calls.is_array() || calls.len() == 0 { answer = read(m,"content"); break }
+        messages.push(m.encode())
+        // People go on editing meanwhile.
+        a = sit(j,c)?
+        for i in 0..calls.len() {
+            let call = calls.at(i) ?? .Null
+            let f = call.get("function") ?? .Null
+            let s = use_tool(mut a,c,read(f,"name"),std.json.Value.parse(read(f,"arguments")) ?? .Null)
+            messages.push("{\"role\":\"tool\",\"tool_call_id\":${std.json.encode(read(call,"id"))},\"content\":${std.json.encode(s.text)}}")
+            say(s)?
+        }
+        if round+1 == ROUNDS { answer = "The model stopped before it had an answer. Ask something narrower." }
+    }
+    if answer.trim() == "" { answer = "The model gave no answer." }
+    a = sit(j,c)?
+    say(use_tool(mut a,c,"comment",std.json.Value.parse("{\"reply_to\":${std.json.encode(j.question)},\"text\":${std.json.encode(answer.trim())}}") ?? .Null))?
+}

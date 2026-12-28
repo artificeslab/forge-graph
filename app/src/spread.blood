@@ -1,0 +1,86 @@
+namespace scope
+
+//! Room for a game file's nodes. Its layout is for the game's nodes, and ours are wider, so
+//! neighbours would lie over each other. They move only as far as they must: along to the
+//! right, or down where one is under the other. Nodes in a line stay in line.
+
+/// Room left beside a neighbour, so the wire between them shows.
+priv const BESIDE: i64 = 32
+priv const BELOW: i64 = 16
+/// Nodes whose left edges are this close, and with no more than NEAR between them, are a line.
+priv const LINED: i64 = 6
+priv const NEAR: i64 = 160
+
+priv fn level(a: Node, b: Node) -> bool { a.y < b.y+b.h && b.y < a.y+a.h }
+priv fn over(a: Node, b: Node) -> bool { level(a,b) && a.x < b.x+b.w && b.x < a.x+a.w }
+
+/// Part a brain's nodes.
+pub fn spread(mut b: Brain) {
+    let order = [ i for i in 0..b.nodes.len() ]
+    order.sort_by_key({ i => (b.nodes[i].x,b.nodes[i].y) })
+    // Lines, from left to right.
+    let lines = Vec.new<Vec<u64>>()
+    let taken = [ false for _ in b.nodes ]
+    for k in 0..order.len() {
+        let first = order[k]
+        if taken[first] { continue }
+        taken[first] = true
+        let near = Vec.new<u64>()
+        for j in k+1..order.len() {
+            if b.nodes[order[j]].x > b.nodes[first].x+LINED { break }
+            if !taken[order[j]] { near.push(order[j]) }
+        }
+        near.sort_by_key({ i => b.nodes[i].y })
+        let line: Vec<u64> = [first]
+        let (top,bottom) = (b.nodes[first].y,b.nodes[first].y+b.nodes[first].h)
+        for i in near {
+            if b.nodes[i].y >= top && b.nodes[i].y <= bottom+NEAR {
+                taken[i] = true
+                bottom = std.num.max(bottom,b.nodes[i].y+b.nodes[i].h)
+                line.push(i)
+            }
+        }
+        lines.push(move line)
+    }
+    // Each line goes right until it clears what is before it.
+    let from = [ n.x for n in b.nodes ]
+    let done = Vec.new<u64>()
+    for line in lines {
+        let push: i64 = 0
+        for i in line {
+            for j in done {
+                let left = b.nodes[j]
+                let right = b.nodes[i]
+                if !level(left,right) || left.x+left.w+BESIDE <= right.x+push { continue }
+                // How they stood in the file says which way they part.
+                let was = left.x+left.w-(left.x-from[j])
+                let down = if left.y < right.y { left.y+left.h-right.y } else { right.y+right.h-left.y }
+                if was-right.x <= down { push = std.num.max(push,left.x+left.w+BESIDE-right.x) }
+            }
+        }
+        for i in line { b.nodes[i].x += push; done.push(i) }
+    }
+    // What still lies over another goes below it.
+    order.sort_by_key({ i => (b.nodes[i].y,b.nodes[i].x) })
+    for k in 0..order.len() {
+        let moved = true
+        while moved {
+            moved = false
+            for j in 0..k {
+                if over(b.nodes[order[j]],b.nodes[order[k]]) {
+                    b.nodes[order[k]].y = b.nodes[order[j]].y+b.nodes[order[j]].h+BELOW
+                    moved = true
+                }
+            }
+        }
+    }
+}
+
+priv fn block(x: i64, y: i64) -> Node { Node { id:"$x/$y", def:"", name:"", title:"", x, y, w:200, h:100 } }
+
+test "nodes that would lie over each other part, and lines stay lines" {
+    let b = Brain { id:"b", name:"b", nodes:[block(0,0),block(180,0),block(182,120),block(900,0),block(910,80)] }
+    spread(mut b)
+    assert [ n.x for n in b.nodes ] == [0,232,234,900,910]
+    assert [ n.y for n in b.nodes ] == [0,0,120,0,116]
+}

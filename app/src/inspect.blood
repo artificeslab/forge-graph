@@ -1,0 +1,155 @@
+namespace scope
+
+//! The right panel: the picked thing, its values, its wires and where else it's used.
+
+priv fn inspector_html(a: App, c: Catalog) -> str {
+    if a.project.brains.is_empty() || a.sel.is_empty() || a.w < 700.0 { return "" }
+    let b = a.project.brains[a.at]
+    let nodes = a.chosen()
+    let key = a.sel[0].clone()
+    if key.starts_with("c:") { return "" }
+    let body = if nodes.len() == 1 && a.sel.len() == 1 { node_panel(a,c,nodes[0]) }
+        else if nodes.len() > 1 { many_panel(a,nodes) }
+        else if key.starts_with("w:") { wire_panel(a,b,key) }
+        else if key.starts_with("m:") || key.starts_with("f:") || key.starts_with("g:") { paint_panel(a,b,key) }
+        else { "" }
+    if body == "" { return "" }
+    "<div class='panel side-right'>$body</div>"
+}
+
+priv fn trace_bar(a: App) -> str {
+    "<div class='pad'>${kit.segments("trace",[("up","Inputs"),("path","Path"),("down","Outputs")],a.trace)}</div>"
+}
+
+priv fn node_panel(a: App, c: Catalog, i: u64) -> str {
+    let b = a.project.brains[a.at]
+    let n = b.nodes[i]
+    let tone = hex_text(kind_color(a.colors,n))
+    let h = "<header class='head'><i style='color:$tone'>${kit.icon(n.glyph)}</i><div><strong>${kit.esc(n.title)}</strong><small>${kit.esc(if n.title == n.name { n.category.clone() } else { n.name.clone() })}</small></div></header>"
+    h.push(trace_bar(a))
+    let problems = ""
+    for (g,k) in issues_on(a.project,a.at,n.id) {
+        let from = a.project.brains[g]
+        let x = from.issues[k]
+        let why = why_key(from,x)
+        let more = is_open(a,why,false)
+        problems.push(kit.finding(x.level,level_glyph(x.level),issue_brief(a.project,from,x),"fold:$why",if more { x.message } else { "" },"${ways_to_fix(a,g,k)}${near_rows(a,from,x,if more { 40 } else { 3 },n.id)}"))
+    }
+    if problems != "" { h.push("<section class='tight'>$problems</section>") }
+    let inputs = ""
+    for j in 0..n.pins.len() {
+        let p = n.pins[j]
+        if !p.input || p.ty == "exec" && p.wires == 0 { continue }
+        inputs.push(pin_line(a,b,i,j))
+    }
+    if inputs != "" { h.push(kit.section("Inputs","",inputs)) }
+    let outputs = ""
+    for j in 0..n.pins.len() { if !n.pins[j].input && n.pins[j].wires > 0 { outputs.push(pin_line(a,b,i,j)) } }
+    if outputs != "" { h.push(kit.section("Outputs","",outputs)) }
+    h.push(uses_html(a,n))
+    if c.find(n.def) is .Some(d) {
+        let def = c.defs[d]
+        if def.about != "" { h.push("<section><p class='about'>${kit.esc(def.about)}</p>${if def.wiki == "" { "" } else { kit.button("wiki:${def.wiki}","arrow-square-out","Wiki",kit.Look {}) }}</section>") }
+    }
+    h
+}
+
+/// A pin with what's wired to it, or the value it holds.
+priv fn pin_line(a: App, b: Brain, i: u64, j: u64) -> str {
+    let p = b.nodes[i].pins[j]
+    let dot = "<em class='${if p.ty == "exec" { "arrow" } else if p.list { "many" } else { "" }}' style='color:${hex_text(p.color)}'></em>"
+    let name = if p.label == "" { "Run" } else { p.label.clone() }
+    let h = "<div class='pin' title='${kit.esc(words(p.ty))}'>$dot<span>${kit.esc(name)}</span>"
+    if p.wires == 0 {
+        if p.editor == "None" && p.value == "" { h.push("<b>${if p.required { "Not wired" } else { "" }}</b>") }
+        else { h.push("<button type='button' class='value' data-cmd='value:${kit.esc(p.id)}'>${kit.esc(value_text(p))}</button>") }
+        return "$h</div>"
+    }
+    h.push("</div>")
+    for w in b.wires {
+        if !w.whole { continue }
+        let mine = if p.input { w.to == i && w.into == j } else { w.from == i && w.out == j }
+        if !mine { continue }
+        let other = if p.input { w.from } else { w.to }
+        let pin = if p.input { b.nodes[w.from].pins[w.out].label.clone() } else { b.nodes[w.to].pins[w.into].label.clone() }
+        h.push(kit.row("go:${a.at}:${b.nodes[other].id}",b.nodes[other].title,kit.Row { glyph:if p.input { "arrow-left" } else { "arrow-right" }, detail:pin }))
+    }
+    h
+}
+
+/// Every other node on the same variable, custom event or stopwatch, in all brains, by what it does.
+priv fn uses_html(a: App, n: Node) -> str {
+    // An Identifier node is used wherever its word is.
+    let word = is_word(n) && n.called != ""
+    if n.symbol == "" && !word { return "" }
+    let heads: Vec<(str, str)> = if word { [("On","listen"),("Trigger","trigger"),("Declare","declare"),("Set","set"),("Increment","increment"),("Toggle","toggle"),("Get","get")] } else if is_watch(n.symbol) { watch_heads() } else if n.symbol.starts_with("event/") { [("On","listen"),("Trigger","trigger")] } else { [("Declare","declare"),("Set","set"),("Increment","increment"),("Toggle","toggle"),("Get","get")] }
+    if word { heads.append_move(watch_heads()) }
+    let rows: Vec<str> = ["" for _ in heads]
+    let counts: Vec<u64> = [0 for _ in heads]
+    let total: u64 = 0
+    for g in 0..a.project.brains.len() {
+        let b = a.project.brains[g]
+        if !b.nodes.any({ o => if word { o.symbol != "" && o.called == n.called } else { o.symbol == n.symbol } }) { continue }
+        let l = links(b)
+        for i in 0..b.nodes.len() {
+            let o = b.nodes[i]
+            if (if word { o.symbol == "" || o.called != n.called } else { o.symbol != n.symbol }) || (g == a.at && o.id == n.id) { continue }
+            let k = heads.find_index({ x => x.1 == role_of(o) }) ?? continue
+            counts[k] += 1
+            total += 1
+            if counts[k] <= 40 { rows[k].push(use_row(a,b,l,Use { brain:g, node:i, role:role_of(o) },false)) }
+        }
+    }
+    if total == 0 { return "" }
+    let h = ""
+    for k in 0..heads.len() {
+        if counts[k] == 0 { continue }
+        let open = is_open(a,"uses/${heads[k].1}",true)
+        h.push(kit.head("fold:uses/${heads[k].1}",heads[k].0,kit.Row { glyph:role_glyph(heads[k].1), tone:role_tone(heads[k].1), caret:caret(open), count:"${counts[k]}" }))
+        if !open { continue }
+        h.push(rows[k])
+        if counts[k] > 40 { h.push("<small class='rest'>${counts[k]-40} more</small>") }
+    }
+    kit.section("Also used by","$total",h)
+}
+
+priv fn many_panel(a: App, nodes: Vec<u64>) -> str {
+    let h = "<header class='head'><i>${kit.icon("selection-plus")}</i><div><strong>${nodes.len()} nodes</strong></div></header>${trace_bar(a)}<section>"
+    h.push(kit.item("auto","plugs-connected","Connect","K"))
+    h.push(kit.item("tidy","tree-structure","Tidy","L"))
+    h.push(kit.item("group","bounding-box","Group","Ctrl G"))
+    h.push(kit.item("frame","frame-corners","Frame","F"))
+    h.push(kit.item("dup","stack","Duplicate","Ctrl D"))
+    h.push(kit.item("del","trash","Delete","Del"))
+    "$h</section>"
+}
+
+priv fn wire_panel(a: App, b: Brain, key: str) -> str {
+    let .Some(i) = b.wires.find_index({ w => "w:${w.key()}" == key }) else { return "" }
+    let w = b.wires[i]
+    if !w.whole { return "<section>${kit.note("error","x-circle",w.error)}${kit.item("del","trash","Delete","Del")}</section>" }
+    let h = "<header class='head'><i style='color:${hex_text(w.color)}'>${kit.icon("path")}</i><div><strong>${kit.esc(words(w.ty))}</strong></div></header><section>"
+    if w.error != "" { h.push(kit.note("error","x-circle",w.error)) }
+    h.push(kit.row("go:${a.at}:${w.source}",b.nodes[w.from].title,kit.Row { glyph:"arrow-left", detail:b.nodes[w.from].pins[w.out].label.clone() }))
+    h.push(kit.row("go:${a.at}:${w.target}",b.nodes[w.to].title,kit.Row { glyph:"arrow-right", detail:b.nodes[w.to].pins[w.into].label.clone() }))
+    "$h</section><section>${kit.item("del","scissors","Disconnect","Del")}</section>"
+}
+
+priv fn paint_panel(a: App, b: Brain, key: str) -> str {
+    let id = key[2..key.len()].clone()
+    let name = "Drawing"
+    let now = ""
+    let glyph = "scribble"
+    let more = ""
+    let style = ""
+    for m in b.marks { if m.id == id { style = style_controls("style",m); name = match m.kind { "text" => "Text", "arrow" => "Arrow", "box" => "Box", "ellipse" => "Ellipse", _ => "Drawing" } } }
+    for f in b.frames { if f.id == id { now = f.color.clone(); name = "Frame"; glyph = "frame-corners"; more = kit.item("rename","pencil-simple","Rename","") } }
+    for g in b.groups {
+        if g.id != id { continue }
+        now = g.color.clone()
+        name = g.name.clone()
+        glyph = "bounding-box"
+        more = "${kit.item("toggle-group",if g.collapsed { "caret-right" } else { "caret-down" },if g.collapsed { "Open" } else { "Fold" },"")}${kit.item("rename","pencil-simple","Rename","")}${kit.item("ungroup","x","Ungroup","Ctrl Shift G")}"
+    }
+    "<header class='head'><i>${kit.icon(glyph)}</i><div><strong>${kit.esc(name)}</strong></div></header><section${if style == "" { "" } else { " class='styles'" }}>${if style == "" { kit.swatches("color",palette(),now) } else { style }}</section><section>$more${kit.item("dup","stack","Duplicate","Ctrl D")}${kit.item("del","trash","Delete","Del")}</section>"
+}

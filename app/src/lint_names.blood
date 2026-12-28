@@ -1,0 +1,347 @@
+namespace scope
+
+//! What only shows when all the brains are read together: variables, custom events, and the
+//! other things nodes find by name.
+
+@derive(Copy)
+priv struct Place { brain: u64, node: u64 }
+
+/// One variable: everywhere it's touched.
+priv struct Held {
+    symbol: str
+    declares: Vec<Place> = []
+    sets: Vec<Place> = []
+    gets: Vec<Place> = []
+    /// Increment and Toggle, which work on what's already there.
+    bumps: Vec<Place> = []
+    /// A Declare gives it an Initial Value, or its type starts as an empty list or menu.
+    filled: bool = false
+    /// Set on the string of an event that comes before play.
+    begun: bool = false
+}
+
+/// One custom event. The Async kind is a separate event under the same name.
+priv struct Call {
+    heard: Vec<Place> = []
+    fired: Vec<Place> = []
+    symbol: str
+    name: str
+    /// The name without what people type differently.
+    plain: str
+}
+
+priv struct Survey {
+    links: Vec<Links>
+    held: Vec<Held> = []
+    held_at: Map<str, u64>
+    calls: Vec<Call> = []
+    calls_at: Map<str, u64>
+    /// Node types that take their name from a wire, so nobody can say what they touch.
+    dynamic: Set<str>
+}
+
+/// Variables of these types hold something even with no Initial Value.
+priv const START_EMPTY: [str; 6] = ["object-list","generic-list","trait-list","vector3","menu","menu-item"]
+priv const EARLY: [str; 6] = ["On Game Start","On Round Start","On Gameplay Start","On Player Spawned","On Player Joined","On Object Spawned"]
+priv const ONE_SCRIPT: [str; 5] = ["On Player Custom Input Tap","On Player Trigger Menu","On Player Custom Input Hold","On Player Started Sprinting","On Player Stopped Sprinting"]
+
+/// The part of `variable/<scope>/<type>/<name>` at `at`.
+priv fn symbol_part(symbol: str, at: u64) -> str { symbol.split("/").get_cloned(at) ?? "" }
+
+priv fn symbol_name(symbol: str) -> str {
+    // variable/<reach>/<type>/<name> or event/<place>/<name> or stopwatch/all/<name>; a name may hold slashes.
+    let skip: u64 = if symbol.starts_with("variable/") { 3 } else { 2 }
+    let bits = symbol.split("/")
+    if bits.len() <= skip { return "" }
+    std.text.join(bits.slice(skip,bits.len()),"/")
+}
+
+priv fn scope_word(symbol: str) -> str { symbol_part(symbol,1).split(" ").get_cloned(0) ?? "" }
+
+priv fn call_key(n: Node) -> str { "${n.symbol}\n${n.is_async}" }
+
+/// The name is worked out in play, so nobody can say what it is.
+priv fn is_dynamic(n: Node) -> bool { n.called == "" && n.pins.any({ p => p.input && p.ty == "identifier" && p.wires > 0 }) }
+
+priv fn survey(p: Project) -> Survey {
+    let s = Survey { links:[links(b) for b in p.brains], held_at:Map.new<str,u64>(), calls_at:Map.new<str,u64>(), dynamic:Set.new<str>() }
+    for g in 0..p.brains.len() {
+        let b = p.brains[g]
+        for i in 0..b.nodes.len() {
+            let n = b.nodes[i]
+            if is_dynamic(n) { let _ = s.dynamic.insert(n.game.clone()); continue }
+            if n.symbol == "" || n.op == "" { continue }
+            let at = Place { brain:g, node:i }
+            if n.op == "listen" || n.op == "trigger" {
+                let k = s.calls_at.lookup(call_key(n)) ?? s.calls.len()
+                if k == s.calls.len() { s.calls_at.insert(call_key(n),k); let name = symbol_name(n.symbol); s.calls.push(Call { symbol:n.symbol.clone(), plain:plain_name(name), name }) }
+                if n.op == "listen" { s.calls[k].heard.push(move at) } else { s.calls[k].fired.push(move at) }
+                continue
+            }
+            let k = s.held_at.lookup(n.symbol) ?? s.held.len()
+            if k == s.held.len() { s.held_at.insert(n.symbol.clone(),k); s.held.push(Held { symbol:n.symbol.clone() }) }
+            match n.op {
+                "declare" => {
+                    if one_of(START_EMPTY,symbol_part(n.symbol,2)) || n.pins.any({ q => q.input && q.alias == "Initial Value" && (q.wires > 0 || q.value != "") }) { s.held[k].filled = true }
+                    s.held[k].declares.push(move at)
+                }
+                "set" => {
+                    if event_of(b,s.links[g],i) is .Some(e) && one_of(EARLY,b.nodes[e].game) { s.held[k].begun = true }
+                    s.held[k].sets.push(move at)
+                }
+                "get" => { s.held[k].gets.push(move at) }
+                _ => { s.held[k].bumps.push(move at) }
+            }
+        }
+    }
+    s
+}
+
+priv fn found(mut p: Project, at: Place, pin: str, level: str, code: str, message: str) {
+    let id = p.brains[at.brain].nodes[at.node].id.clone()
+    p.brains[at.brain].issues.push(Issue { node:id, pin:pin.clone(), level:level.clone(), code:code.clone(), message:message.clone(), wide:true })
+}
+
+/// The other nodes the last finding on `at`'s brain is about.
+priv fn lead(mut p: Project, at: Place, to: Vec<Place>) {
+    let near = [Near { brain:p.brains[t.brain].id.clone(), node:p.brains[t.brain].nodes[t.node].id.clone() } for t in to if t.brain != at.brain || t.node != at.node]
+    let k = p.brains[at.brain].issues.len()-1
+    p.brains[at.brain].issues[k].near = near
+}
+
+pub fn check_project(mut p: Project) {
+    for b in mut p.brains { b.issues.retain({ x => !x.wide }) }
+    let s = survey(p)
+    check_variables(mut p,s)
+    check_events(mut p,s)
+    check_single_events(mut p)
+    check_named(mut p)
+    check_known_all(mut p,s)
+    check_nothing(mut p,s)
+    check_repeats(mut p,s)
+    echo_shared(mut p)
+}
+
+/// Whether some Set of this kind takes its name from a wire: then it could be any variable.
+priv fn set_blind(p: Project, s: Survey, x: Held) -> bool {
+    let .Some(at) = x.gets.get_cloned(0) else { return true }
+    s.dynamic.contains(p.brains[at.brain].nodes[at.node].game.replace("Get ","Set "))
+}
+
+priv fn check_variables(mut p: Project, s: Survey) {
+    // A Declare that belongs to nodes of another scope or type is told of there, once.
+    let twins = Set.new<u64>()
+    for x in s.held { if x.declares.is_empty() { if twin_of(s,x) is .Some(k) { let _ = twins.insert(k) } } }
+    for at_ in 0..s.held.len() {
+        let x = s.held[at_]
+        let name = symbol_name(x.symbol)
+        let scope = scope_word(x.symbol)
+        let users = x.gets.clone()
+        for at in x.sets { users.push(at) }
+        for at in x.bumps { users.push(at) }
+        if x.declares.is_empty() {
+            check_undeclared(mut p,s,x,users)
+            continue
+        }
+        if is_idle(x) && twins.contains(at_) { continue }
+        check_idle(mut p,s,x)
+        check_empty_list(mut p,s,x)
+        if is_idle(x) { continue }
+        // Each asset is its own script file, and has to declare what it uses.
+        for u in users {
+            if x.declares.any({ d => p.brains[d.brain].asset == p.brains[u.brain].asset }) { continue }
+            found(mut p,u,"","error","variable-not-declared","Only a different file declares \"$name\". Forge cannot build the script. Fix: Add a Declare node to this file.")
+            lead(mut p,u,x.declares)
+            break
+        }
+        let blind = set_blind(p,s,x)
+        let where_ = if scope == "Local" { "" } else { " in this file" }
+        if !x.filled && x.sets.is_empty() && !blind {
+            found(mut p,x.declares[0],"initial_value","warning","variable-never-set","This variable never gets a value. Fix: Type an Initial Value.")
+            lead(mut p,x.declares[0],x.gets)
+        }
+        if !x.filled && !x.bumps.is_empty() && !x.begun && (scope == "Local" || !blind || x.gets.is_empty()) {
+            for u in x.bumps {
+                let b = p.brains[u.brain]
+                let up = above(b,s.links[u.brain],u.node)
+                if up.any({ a => b.nodes[a.0].op == "set" && b.nodes[a.0].symbol == x.symbol }) { continue }
+                let word = if b.nodes[u.node].op == "toggle" { "Toggle" } else { "Increment" }
+                found(mut p,u,"",if x.sets.is_empty() { "error" } else { "warning" },"known-bump-nothing","$word does nothing when a variable has no value. ${if x.sets.is_empty() { "No node$where_ gives this variable a value." } else { "This one has no value until a node sets it." }} Fix: Type ${if word == "Toggle" { "false" } else { "0" }} as the Initial Value on the Declare node.")
+                lead(mut p,u,x.declares)
+            }
+        }
+        if scope == "Object" && !x.filled && !x.sets.is_empty() && !x.gets.is_empty() {
+            found(mut p,x.declares[0],"initial_value","warning","known-first-object-value","The first value set on one object becomes the start value for all objects. Fix: Type an Initial Value.")
+            lead(mut p,x.declares[0],x.sets)
+        }
+        check_twice(mut p,x,name)
+    }
+}
+
+/// Two Declares that disagree: only one starting value can win.
+priv fn check_twice(mut p: Project, x: Held, name: str) {
+    if x.declares.len() < 2 { return }
+    let first = p.brains[x.declares[0].brain].nodes[x.declares[0].node].value("initial_value")
+    for i in 1..x.declares.len() {
+        let at = x.declares[i]
+        let mine = p.brains[at.brain].nodes[at.node].value("initial_value")
+        if mine == first { continue }
+        found(mut p,at,"initial_value","warning","variable-declared-twice","This variable is declared with ${if first == "" { "no value" } else { first.clone() }} and with ${if mine == "" { "no value" } else { mine.clone() }}. The game can use either one. Fix: Keep one Declare node.")
+        lead(mut p,at,x.declares)
+        share(mut p,at)
+        return
+    }
+    check_again(mut p,x)
+}
+
+/// The same Declare more than once where one does it: Local is one for a brain, the others are
+/// one for a file. A mode's brains and a map's are read apart, and each needs its own.
+priv fn check_again(mut p: Project, x: Held) {
+    let done = Set.new<str>()
+    for d in x.declares {
+        let b = p.brains[d.brain]
+        if !done.insert("${b.asset}/${b.kind}") { continue }
+        let alike = [y for y in x.declares if p.brains[y.brain].asset == b.asset && p.brains[y.brain].kind == b.kind]
+        if alike.len() < 2 || alike.any({ y => p.brains[y.brain].nodes[y.node].pins.any({ q => q.input && q.wires > 0 }) }) { continue }
+        let local = scope_word(x.symbol) == "Local"
+        found(mut p,alike[0],"","info","variable-declared-again","This variable has ${alike.len()} Declare nodes in ${if local { "this brain" } else { "this file" }}. It needs only one, and the others do nothing. Fix: Keep one, and delete the others.")
+        lead(mut p,alike[0],alike)
+        share(mut p,alike[0])
+    }
+}
+
+/// A custom event that runs into its own trigger with nothing to stop it.
+priv fn is_endless(b: Brain, l: Links, at: u64) -> bool {
+    let up = above(b,l,at)
+    if up.is_empty() { return false }
+    for (a,_) in up {
+        let n = b.nodes[a]
+        if n.kind == "event" { return n.op == "listen" && call_key(n) == call_key(b.nodes[at]) }
+        if n.game == "Branch" || n.game.starts_with("Wait") || is_loop(n) { return false }
+    }
+    false
+}
+
+priv fn check_events(mut p: Project, s: Survey) {
+    for k in 0..s.calls.len() {
+        let c = s.calls[k]
+        let any = if c.heard.is_empty() { c.fired[0] } else { c.heard[0] }
+        let n = Node { id:"", def:"", name:"", title:"", game:p.brains[any.brain].nodes[any.node].game.clone(), symbol:c.symbol.clone(), is_async:p.brains[any.brain].nodes[any.node].is_async }
+        let name = c.name.clone()
+        let shared = n.symbol.starts_with("event/global/")
+        let other = s.calls_at.lookup("${n.symbol}\n${!n.is_async}")
+        for t in c.fired {
+            if is_endless(p.brains[t.brain],s.links[t.brain],t.node) {
+                found(mut p,t,"","error","event-calls-itself","\"$name\" triggers itself and never stops. Fix: Put a Wait or a Branch before this node.")
+                lead(mut p,t,c.heard)
+            }
+        }
+        if c.heard.is_empty() {
+            for t in c.fired {
+                if !shared {
+                    let away = s.calls.find_index({ y => !y.heard.is_empty() && y.name == name && y.symbol.starts_with("event/") && !y.symbol.starts_with("event/global/") })
+                    found(mut p,t,"","error","custom-event-no-listener","This brain has no event \"$name\". Forge cannot build the script. Fix: ${if s.calls_at.contains("event/global/$name\nfalse") || s.calls_at.contains("event/global/$name\ntrue") { "Use the Global trigger node, because the event is Global." } else if away is .Some(o) { "Use a Global event and a Global trigger, because the event is in the brain \"${brain_name(p,s.calls[o].heard[0].brain)}\"." } else { "Add an \"On Custom Event\" node with this name." }}")
+                    for sync in ["false","true"] { if s.calls_at.lookup("event/global/$name\n$sync") is .Some(o) { if !s.calls[o].heard.is_empty() { lead(mut p,t,s.calls[o].heard); share(mut p,t) } } }
+                    if away is .Some(o) && p.brains[t.brain].issues[p.brains[t.brain].issues.len()-1].near.is_empty() { lead(mut p,t,s.calls[o].heard); share(mut p,t) }
+                } else if other is .Some(o) && !s.calls[o].heard.is_empty() {
+                    found(mut p,t,"","error","custom-event-other-kind","The trigger is Global${if n.is_async { " Async" } else { "" }}, but the event is Global${if n.is_async { "" } else { " Async" }}. The event does not run. Fix: Replace this node with \"Trigger Custom Event, Global${if n.is_async { "" } else { " Async" }}\".")
+                    lead(mut p,t,s.calls[o].heard)
+                    share(mut p,t)
+                } else if local_event(s,name) is .Some(o) {
+                    found(mut p,t,"","error","custom-event-other-place","The trigger is Global, but the event is Local. The event does not run. Fix: Replace the event node with \"On Custom Event, Global\".")
+                    lead(mut p,t,s.calls[o].heard)
+                    share(mut p,t)
+                } else { found(mut p,t,"","info","custom-event-no-listener-here","This file has no event \"$name\". It must be in a different map or mode.${like_event(s,c,true)}") }
+            }
+        } else if shared && c.fired.is_empty() && other is .Some(o) && !s.calls[o].fired.is_empty() {
+            // The triggers say so themselves when no event of their kind hears them.
+            if s.calls[o].heard.is_empty() { continue }
+            for h in c.heard {
+                found(mut p,h,"","error","custom-event-other-kind","The event is Global${if n.is_async { " Async" } else { "" }}, but all its triggers are Global${if n.is_async { "" } else { " Async" }}. The event never runs. Fix: Use the same type on all the nodes.")
+                lead(mut p,h,s.calls[o].fired)
+            }
+        } else if c.fired.is_empty() && !s.dynamic.contains(n.game.replace("On ","Trigger ")) {
+            for h in c.heard { found(mut p,h,"","info","custom-event-no-trigger","No node in this ${if shared { "file" } else { "brain" }} triggers this event. ${if shared { "A different map or mode must trigger it." } else { "It never runs. Fix: Trigger it, or delete it." }}${like_event(s,c,false)}") }
+        }
+        if !shared && c.heard.len() > 1 {
+            for h in c.heard { found(mut p,h,"","error","custom-event-heard-twice","This brain has ${c.heard.len()} events with this name. Only one of them runs. Fix: Keep one, and connect all the actions to it."); lead(mut p,h,c.heard) }
+        }
+        if !c.fired.is_empty() { check_payload(mut p,s,c,name) }
+        if shared && !n.is_async { check_waits(mut p,s,c,name) }
+    }
+}
+
+/// A Local event of this name that no node triggers, in any brain.
+priv fn local_event(s: Survey, name: str) -> Option<u64> {
+    s.calls.find_index({ y => !y.heard.is_empty() && y.fired.is_empty() && y.name == name && !y.symbol.starts_with("event/global/") })
+}
+
+/// A sentence on the event that a name with no other end may have been meant for, or "".
+priv fn like_event(s: Survey, c: Call, heard: bool) -> str {
+    for y in s.calls {
+        if y.heard.is_empty() == heard || y.fired.is_empty() != heard { continue }
+        if y.name != c.name && are_like(c.plain,y.plain) { return " \"${y.name}\" has a similar name. Make sure that the name is correct." }
+    }
+    ""
+}
+
+/// The triggers of an event that leave one of its values out.
+priv fn silent(p: Project, c: Call, pin: str) -> Vec<Place> {
+    let out = Vec.new<Place>()
+    for t in c.fired {
+        let n = p.brains[t.brain].nodes[t.node]
+        if n.pins.any({ q => q.input && q.id == pin && q.wires == 0 && q.value == "" }) { out.push(t) }
+    }
+    out
+}
+
+priv fn check_payload(mut p: Project, s: Survey, c: Call, name: str) {
+    for h in c.heard {
+        for j in 0..p.brains[h.brain].nodes[h.node].pins.len() {
+            if p.brains[h.brain].nodes[h.node].pins[j].input || p.brains[h.brain].nodes[h.node].pins[j].wires == 0 { continue }
+            let q = p.brains[h.brain].nodes[h.node].pins[j].clone()
+            if q.ty == "exec" { continue }
+            if silent(p,c,q.id).len() == c.fired.len() {
+                found(mut p,h,q.id,"warning","event-value-never-sent","No trigger of this event sends \"${pin_name(q)}\", so it is always empty. Fix: Connect a value to \"${pin_name(q)}\" on the trigger node.")
+                lead(mut p,h,c.fired)
+            }
+        }
+    }
+}
+
+/// Plain global listeners run inside the trigger, one after another.
+priv fn check_waits(mut p: Project, s: Survey, c: Call, name: str) {
+    for h in c.heard {
+        let b = p.brains[h.brain]
+        let l = s.links[h.brain]
+        let after = string_after(b,l,h.node)
+        let waits = false
+        for i in 0..b.nodes.len() { if after[i] && b.nodes[i].game.starts_with("Wait") { waits = true } }
+        if !waits { continue }
+        let held = c.fired.any({ t => s.links[t.brain].out[t.node].any({ w => p.brains[t.brain].wires[w].ty == "exec" }) })
+        if c.heard.len() < 2 && !held { continue }
+        found(mut p,h,"","info","known-wait-holds-trigger","This event has a Wait. ${if held { "The nodes after its trigger" } else { "The other events with this name" }} must wait for it. Fix: Use the Global Async event and trigger.")
+        lead(mut p,h,c.fired)
+    }
+}
+
+/// The game keeps one handler for these, whatever number of nodes ask.
+priv fn check_single_events(mut p: Project) {
+    for name in ONE_SCRIPT {
+        let assets = Vec.new<str>()
+        let used = Vec.new<Vec<Place>>()
+        for g in 0..p.brains.len() {
+            for i in 0..p.brains[g].nodes.len() {
+                if p.brains[g].nodes[i].game != name { continue }
+                let k = assets.find_index({ x => x == p.brains[g].asset }) ?? assets.len()
+                if k == assets.len() { assets.push(p.brains[g].asset.clone()); used.push([]) }
+                used[k].push(Place { brain:g, node:i })
+            }
+        }
+        for list in used {
+            if list.len() < 2 { continue }
+            let shown = p.brains[list[0].brain].nodes[list[0].node].name.clone()
+            for at in list { found(mut p,at,"","error","known-event-one-script","This file has ${list.len()} \"$shown\" nodes. The game runs only one of them. Fix: Keep one, and trigger a global custom event from it."); lead(mut p,at,list) }
+        }
+    }
+}

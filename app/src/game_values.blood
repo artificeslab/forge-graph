@@ -1,0 +1,87 @@
+namespace scope
+
+//! What a game file's stored values mean: the choice a number stands for, a name from the file's
+//! string list, a vector from its three parts.
+
+priv struct Stored {
+    key: str
+    ty: str
+    value: str
+}
+
+/// The values a game file keeps for a node, by Halo's pin name. "nil" is nothing chosen.
+priv fn stored_values(n: std.json.Value) -> Vec<Stored> {
+    let found = Vec.new<Stored>()
+    let .Some(groups) = n.get_view("m_implementationNodeData") else { return found }
+    for i in 0..groups.len() {
+        let .Some(group) = groups.at_view(i) else { continue }
+        let .Some(values) = group.get_view("values") else { continue }
+        for j in 0..values.len() {
+            let .Some(v) = values.at_view(j) else { continue }
+            let value = read(v,"dataValue")
+            if value != "" && value != "nil" { found.push(Stored { key:read(v,"dataKey"), ty:read(v,"dataType"), value }) }
+        }
+    }
+    found
+}
+
+/// A stored value as a person reads it. One whose meaning isn't known stays as the file has it.
+priv fn meaning(c: Catalog, strings: Vec<str>, p: Pin, s: Stored) -> str {
+    let at = (try std.num.parse_u64(s.value)).ok()
+    if c.choices_of(p.ty) is .Some(list) {
+        let l = c.choices[list]
+        if !l.stored.is_empty() {
+            let .Some(i) = l.stored.find_index({ x => x == s.value }) else { return s.value.clone() }
+            return l.values.get_cloned(i) ?? s.value.clone()
+        }
+        if l.counted && s.ty == "Int" && at is .Some(i) { return l.values.get_cloned(i) ?? s.value.clone() }
+    }
+    if p.ty == "identifier" {
+        return if at is .Some(i) { strings.get_cloned(i) ?? s.value.clone() } else { s.value.clone() }
+    }
+    if p.ty == "scope" { return match s.value { "0" => "Local", "1" => "Global", "2" => "Object", _ => s.value.clone() } }
+    if p.ty == "boolean" { return if s.value is "true" | "1" | "True" { "true" } else { "false" } }
+    s.value.clone()
+}
+
+/// Put a game file's values on a node's pins.
+priv fn fill_values(mut n: Node, v: std.json.Value, c: Catalog, strings: Vec<str>) {
+    let parts = ["0","0","0"]
+    let vector = false
+    for s in stored_values(v) {
+        let axis: u64 = match s.key { "X" => 0, "Y" => 1, "Z" => 2, _ => 3 }
+        let pin = game_pin(n,s.key,true)
+        // A vector is kept as three numbers, except on the nodes that have X, Y and Z pins.
+        if axis < 3 && pin.is_none() {
+            parts[axis] = s.value.clone()
+            vector = true
+            continue
+        }
+        // A node that is only a value keeps it by its output's name.
+        if pin.is_none() && game_pin(n,s.key,false).is_some() { pin = n.pins.find_index({ p => p.property && !p.menu }) }
+        let .Some(i) = pin else { continue }
+        n.pins[i].value = meaning(c,strings,n.pins[i],s)
+    }
+    if vector && n.pins.find_index({ p => p.input && p.ty == "vector3" }) is .Some(i) {
+        n.pins[i].value = "{\"x\":${parts[0]},\"y\":${parts[1]},\"z\":${parts[2]}}"
+    }
+}
+
+priv fn stored_as(c: Catalog, strings: Vec<str>, def: str, value: str) -> Node {
+    let n = blank(c,"1",def)
+    let doc = (try std.json.Value.parse("{\"m_implementationNodeData\":[{\"values\":[$value]}]}")).ok() ?? .Null
+    fill_values(mut n,doc,c,strings)
+    n
+}
+
+test "a stored number becomes the choice or the string it stands for" {
+    let c = provide { std.sys.Host } { open_catalog(build_catalog()?) }
+    let strings: Vec<str> = ["","Radial 2: Main"]
+    assert stored_as(c,strings,"Set NavMarker Team","{\"dataKey\":\"Team\",\"dataType\":\"Int\",\"dataValue\":1}").value("team") == "Team 2"
+    assert stored_as(c,strings,"Set NavMarker Team","{\"dataKey\":\"Team\",\"dataType\":\"Int\",\"dataValue\":99}").value("team") == "99"
+    let name = stored_as(c,strings,"Identifier","{\"dataKey\":\"Identifier\",\"dataType\":\"UShort\",\"dataValue\":1}")
+    assert name.pins.any({ p => p.input && p.value == "Radial 2: Main" })
+    let icons = c.choices[c.choices_of("node_icon") ?? 0]
+    assert icons.stored.len() == icons.values.len()
+    assert icons.stored[0].len() > 10
+}

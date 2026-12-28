@@ -1,0 +1,53 @@
+namespace scope
+
+//! Variables declared one way and used another, and what nothing uses.
+
+/// The findings that mark a node, its own or another's: "level code", in order.
+priv fn marks_on(p: Project, g: u64, id: str) -> str { std.text.join(["${p.brains[t.0].issues[t.1].level} ${p.brains[t.0].issues[t.1].code}" for t in issues_on(p,g,id)],",") }
+
+test "a variable declared with one scope and used with another is marked on every node of it" {
+    let text = "d declare-boolean-variable identifier=ok scope=Local initial_value=false\ne on-player-killed\ns set-boolean-variable identifier=ok scope=Object value=true\ne.exec_out > s.exec_in\ne.killed_player > s.object\ng get-boolean-variable identifier=ok scope=Object\ne.killed_player > g.object\nb branch\ng.value > b.condition\ns.exec_out > b.exec_in"
+    let (p,right) = provide { std.sys.Host } {(project_of([text.clone()])?,said([text.replace("scope=Local","scope=Object")])?)}
+    for id in ["d","s","g"] { assert marks_on(p,0,id) == "error variable-scope-mismatch" }
+    let x = p.brains[0].issues[0]
+    assert p.brains[0].issues.count({ y => y.code == "variable-scope-mismatch" }) == 1
+    assert issue_brief(p,p.brains[0],x) == "Variable declared as different scope"
+    assert x.message == "Declared as Local, but used as Object. The Declare node has no effect. The first value set on one object becomes the start value for all objects. Fix: Set the Declare node to Object scope."
+    let names = names_of(p,"variable")
+    assert names.len() == 2 && names[0].clash == "Used as Object" && names[1].clash == "Declared as Local" && names[1].other.len() == 1
+    assert right == ""
+}
+
+test "a variable declared with one type and used with another" {
+    let text = "d declare-generic-list-variable identifier=at scope=Global\ne on-round-start\np print-number-to-killfeed\ng get-number-variable identifier=at scope=Global\ne.exec_out > p.exec_in\ng.value > p.number"
+    let p = provide { std.sys.Host } { project_of([text.clone()])? }
+    assert marks_on(p,0,"d") == "error variable-type-mismatch" && marks_on(p,0,"g") == "error variable-type-mismatch"
+    assert issue_brief(p,p.brains[0],p.brains[0].issues[0]) == "Variable declared as different type"
+    // Each brain can keep a Local of its own under the same name.
+    let two = provide { std.sys.Host } { project_of(["d declare-boolean-variable identifier=at scope=Local initial_value=true\ng get-boolean-variable identifier=at scope=Local\nb branch\ne on-round-start\ne.exec_out > b.exec_in\ng.value > b.condition",text.lines().filter({ l => !l.starts_with("d ") }).map({ l => "$l\n" }).fold("",{ all, l => "$all$l" })])? }
+    assert marks_on(two,0,"d") == "" && marks_on(two,1,"g") == "error variable-not-declared"
+}
+
+test "names that are alike" {
+    assert is_like("Bomb_State_Disarmed","Bomb_State_Disarming") && is_like("Kill Count","kill_count")
+    assert !is_like("Door1","Door2") && !is_like("Area_Site_A","Area_Site_B") && !is_like("wave_10_done","wave_11_done") && !is_like("Red","Blue") && !is_like("a","a")
+}
+
+test "what nothing uses" {
+    let (unused,unread,list,loose) = provide { std.sys.Host } {(
+        said(["d declare-number-variable identifier=n scope=Local initial_value=1"])?,
+        said(["d declare-number-variable identifier=n scope=Local initial_value=1\ne on-round-start\ns set-number-variable identifier=n scope=Local value=2\ne.exec_out > s.exec_in"])?,
+        said(["d declare-object-list-variable identifier=n scope=Local\ng get-object-list-variable identifier=n scope=Local\ne on-round-start\nf for-each-object\ne.exec_out > f.exec_in\ng.value > f.objects\np print-number-to-killfeed number=1\nf.execute_per_object > p.exec_in"])?,
+        said(["a add operand_a=1 operand_b=1"])?
+    )}
+    assert unused == "info variable-unused d\n"
+    assert unread == "info variable-never-read d\n"
+    assert list == "warning list-always-empty d\n"
+    assert loose == "info result-unused a\n"
+}
+
+test "a Global trigger does not start a Local event" {
+    let hear = "l on-custom-event identifier=go\np print-number-to-killfeed number=1\nl.exec_out > p.exec_in"
+    let p = provide { std.sys.Host } { project_of(["e on-round-start\nt trigger-custom-event-global identifier=go\ne.exec_out > t.exec_in",hear])? }
+    assert marks_on(p,0,"t") == "error custom-event-other-place" && marks_on(p,1,"l").contains("error custom-event-other-place")
+}

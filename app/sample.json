@@ -1,0 +1,36 @@
+{
+  "name": "Arena slayer",
+  "variables": [
+    {"id":"v1","type":"number","scope":"Object","name":"Kills","graphId":"counter","initialValue":0}
+  ],
+  "graphs": [
+    {
+      "id":"limit","name":"Score limit","kind":"mode",
+      "nodes":[
+        {"id":"event","defId":"on-player-killed","x":0,"y":0},
+        {"id":"check","defId":"branch","x":346,"y":0},
+        {"id":"end","defId":"end-round","x":692,"y":0,"values":{"end_game":true}},
+        {"id":"score","defId":"get-number-variable","x":0,"y":268,"variableId":"v1"},
+        {"id":"compare","defId":"compare","x":346,"y":268,"values":{"operand_b":25}}
+      ],
+      "edges":[
+        {"id":"1","from":{"node":"event","pin":"exec_out"},"to":{"node":"check","pin":"exec_in"}},
+        {"id":"2","from":{"node":"check","pin":"if_true"},"to":{"node":"end","pin":"exec_in"}},
+        {"id":"3","from":{"node":"score","pin":"value"},"to":{"node":"compare","pin":"operand_a"}},
+        {"id":"4","from":{"node":"compare","pin":"a_b"},"to":{"node":"check","pin":"condition"}}
+      ]
+    },
+    {
+      "id":"counter","name":"Kill counter","kind":"mode",
+      "nodes":[
+        {"id":"declare","defId":"declare-number-variable","x":0,"y":272,"variableId":"v1"},
+        {"id":"event","defId":"on-player-killed","x":0,"y":0},
+        {"id":"add","defId":"increment-number-variable","x":350,"y":0,"variableId":"v1","values":{"increment":1}}
+      ],
+      "edges":[
+        {"id":"1","from":{"node":"event","pin":"exec_out"},"to":{"node":"add","pin":"exec_in"}},
+        {"id":"2","from":{"node":"event","pin":"killing_unit"},"to":{"node":"add","pin":"object"}}
+      ]
+    }
+  ]
+}

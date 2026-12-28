@@ -1,0 +1,87 @@
+# Forge graph
+
+Find out why your Halo Infinite Forge script doesn't work, in a browser, with other people.
+
+Paste the Waypoint link of a map, mode or prefab. Its node graphs open, and a list says what's wrong with them and how to
+fix it. Send the page's link to someone and they're in the same graph with you. Nobody makes an account.
+
+![A script open in Forge graph, with a problem explained beside it](docs/screenshot.png)
+
+One small program runs it. It's made for scripting communities to host for their members, and it can answer Waypoint links
+posted in your Discord.
+
+## For scripters
+
+- **See what's wrong.** The rules come from Halo Infinite's own scripts, so they catch what Forge doesn't tell you: a variable
+  declared in the wrong scope, an event nothing triggers, a value that's empty when it's read. Some problems have a Fix button.
+- **Follow the script.** Trace what runs before and after a node. See everywhere a variable, custom event or stopwatch is
+  used, in every brain. Search all of them at once.
+- **Work on it together.** Move nodes, change them, draw, and leave comments. Changes show for everyone as you make them, and
+  you can undo yours. Pick a name and the project remembers who was there.
+- **Ask an AI.** If the host has set one up, it reads the graph and answers in a comment. You can also connect your own.
+
+It also opens `.mvar` files, and projects you saved from it.
+
+It can't put a script back into Halo. When you've found the fix, make it in Forge.
+
+## Host it
+
+You need a Linux machine, or Docker. The program is 3 MB, has no database, and uses about 5 MB of memory. A project takes
+about 20 KB of disk.
+
+1. Download the package for your machine from the [latest release](../../releases/latest): `x86_64` for most servers, `aarch64` for ARM.
+2. Unpack it and start it:
+
+   ```bash
+   tar xzf forge-graph-x86_64.tar.gz
+   cd forge-graph
+   docker compose up -d
+   ```
+
+3. Open `http://localhost:8080`.
+
+Without Docker, run `./forge-graph` in place of the last command. It needs `curl` installed.
+
+To put it on your own domain, with https set up for you:
+
+```bash
+DOMAIN=graph.example.com docker compose --profile https up -d
+```
+
+The [hosting guide](host/README.md) has the settings, updates and backups.
+
+A project's link is its only key. Anyone who has it can read and change the project, so share it as you would a password.
+
+## Add it to your Discord
+
+Your bot sends the text of a post to the server. If there's a Waypoint link in it, the server makes a project and answers with
+its link, the problems it found, and a message that's ready to post.
+
+```bash
+curl https://graph.example.com/api/projects \
+  -H 'Content-Type: application/json' \
+  -d '{"text": "https://www.halowaypoint.com/halo-infinite/ugc/modes/...", "question": "The hill never moves"}'
+```
+
+The hosting guide has a [discord.js example](host/README.md#your-bot) that starts a thread for each script people post.
+
+## Add your AI
+
+- **In the page.** Give the server any model with an OpenAI-style API, such as OpenAI, OpenRouter or Ollama. People can then
+  ask it about their script.
+- **From your own tools.** The server is also an MCP server, so Claude Code or your bot's model can read a project, comment on
+  it and fix it.
+
+Both are in the [hosting guide](host/README.md#your-model). The [skills](skills) teach an AI how Forge scripts work and how to use
+the tools, so point yours at them.
+
+## Help make it better
+
+If it reports a problem that isn't one, or misses one, open an issue with the Waypoint link and what happens in game.
+
+## Licence
+
+Forge graph is free to use, host and change under the [MIT licence](LICENSE). [THIRD-PARTY.txt](THIRD-PARTY.txt) has the licences
+of what it includes. Neither covers Halo's own names and data.
+
+Forge graph is made by fans. It isn't connected to Microsoft or Halo Studios. Halo is a trademark of Microsoft.

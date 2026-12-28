@@ -1,0 +1,388 @@
+namespace scope
+
+//! The app driven the way the page drives it: events in, state and markup out.
+
+priv const SAMPLE: str = "app/sample.json"
+
+priv fn open_here(path: str) -> (App, Catalog) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    let c = open_catalog(build_catalog()?)
+    let a = App.fresh(7)
+    step(mut a,c,Event { t:"size", x:1440.0, y:900.0, v:"http://here/", now:1000 })
+    open_project(mut a,load(std.sys.Fs.read(path)?,c)?)
+    (a,c)
+}
+
+priv fn node_of(a: App, title: str) -> u64 { a.project.brains[a.at].nodes.find_index({ n => n.title == title }) ?? 9999 }
+
+priv fn pin_spot(a: App, node: u64, pin: str, input: bool) -> (f64, f64) {
+    let n = a.project.brains[a.at].nodes[node]
+    let j = n.pin(pin,input) ?? 0
+    let k = a.camera()
+    ((pin_x(node_rect(n),input)-k.x)*k.z,((n.y+row_y(n.pins[j].row)).to_f64()-k.y)*k.z)
+}
+
+priv fn drag(mut a: App, c: Catalog, x: f64, y: f64, u: f64, v: f64) {
+    step(mut a,c,Event { t:"down", x, y })
+    step(mut a,c,Event { t:"move", x:(x+u)/2.0, y:(y+v)/2.0 })
+    step(mut a,c,Event { t:"move", x:u, y:v })
+    step(mut a,c,Event { t:"up", x:u, y:v })
+}
+
+test "every node type and pin type reaches the page" {
+    let c = provide { std.sys.Host } { open_catalog(build_catalog()?) }
+    assert c.defs.len() > 1000
+    assert c.types.len() >= 70
+    assert c.offers("scope").contains("Global")
+}
+
+test "a game file and a project come back from a save unchanged" {
+    for path in [SAMPLE,"app/tests/mode.mvar","app/tests/map.mvar"] {
+        let (a,c) = provide { std.sys.Host } { open_here(path)? }
+        let again = load(std.bytes.of_str(save(a.project)),c)?
+        assert again.brains.len() == a.project.brains.len()
+        for i in 0..again.brains.len() {
+            assert !again.brains[i].nodes.is_empty()
+            assert difference(contents_of(a.project.brains[i]),contents_of(again.brains[i]),"x").is_empty()
+        }
+    }
+}
+
+test "a wire dragged from pin to pin connects, and undo takes it back" {
+    let (a,c) = provide { std.sys.Host } { open_here(SAMPLE)? }
+    let (from,to) = (node_of(a,"On Player Killed"),node_of(a,"Get Kills"))
+    let before = a.project.brains[0].wires.len()
+    assert a.project.brains[0].issues.any({ x => x.code == "object-scope-needs-object" })
+    let (x,y) = pin_spot(a,from,"killing_unit",false)
+    let (u,v) = pin_spot(a,to,"object",true)
+    drag(mut a,c,x,y,u,v)
+    assert a.project.brains[0].wires.len() == before+1
+    assert !a.project.brains[0].issues.any({ x => x.code == "object-scope-needs-object" })
+    step(mut a,c,Event { t:"key", k:"z", ctrl:true })
+    assert a.project.brains[0].wires.len() == before
+    step(mut a,c,Event { t:"key", k:"y", ctrl:true })
+    assert a.project.brains[0].wires.len() == before+1
+}
+
+test "a wire that doesn't fit says why and changes nothing" {
+    let (a,c) = provide { std.sys.Host } { open_here(SAMPLE)? }
+    let before = a.project.brains[0].wires.len()
+    let b = a.project.brains[0].clone()
+    let i = node_of(a,"On Player Killed")
+    let j = node_of(a,"Compare")
+    assert join_pins(mut b,i,b.nodes[i].pin("exec_out",false) ?? 0,j,b.nodes[j].pin("operand_b",true) ?? 0) != ""
+    assert b.wires.len() == before
+}
+
+test "a wire let go on nothing opens search, and the node picked is joined to it" {
+    let (a,c) = provide { std.sys.Host } { open_here(SAMPLE)? }
+    let (x,y) = pin_spot(a,node_of(a,"Branch"),"if_false",false)
+    drag(mut a,c,x,y,x+60.0,y+160.0)
+    assert a.finder.open
+    step(mut a,c,Event { t:"in", k:"finder", v:"print number" })
+    step(mut a,c,Event { t:"key", k:"Enter", v:"finder" })
+    assert !a.finder.open
+    let b = a.project.brains[0]
+    let n = b.nodes[b.nodes.len()-1]
+    assert n.def == "print-number-to-killfeed"
+    assert b.wires.any({ w => w.target == n.id && w.output == "if_false" })
+}
+
+test "dragging moves a node, a box selects, and right click opens the menu for what's there" {
+    let (a,c) = provide { std.sys.Host } { open_here(SAMPLE)? }
+    let i = node_of(a,"Compare")
+    let k = a.camera()
+    let was = a.project.brains[0].nodes[i].x
+    let x = (was.to_f64()+60.0-k.x)*k.z
+    let y = (a.project.brains[0].nodes[i].y.to_f64()+10.0-k.y)*k.z
+    drag(mut a,c,x,y,x+64.0*k.z,y)
+    assert a.project.brains[0].nodes[i].x == snap(was+64)
+    drag(mut a,c,330.0,60.0,1430.0,840.0)
+    assert a.chosen().len() > 3
+    step(mut a,c,Event { t:"key", k:"Escape" })
+    step(mut a,c,Event { t:"down", x:x+64.0*k.z, y, b:2 })
+    step(mut a,c,Event { t:"up", x:x+64.0*k.z, y, b:2 })
+    assert a.menu.kind == "node"
+    assert menu_html(a).contains("Trace path")
+}
+
+test "drawing, words and comments stay with the file" {
+    let (a,c) = provide { std.sys.Host } { open_here(SAMPLE)? }
+    step(mut a,c,Event { t:"key", k:"p" })
+    drag(mut a,c,500.0,700.0,700.0,740.0)
+    step(mut a,c,Event { t:"cmd", k:"tool:text" })
+    step(mut a,c,Event { t:"down", x:520.0, y:760.0 })
+    step(mut a,c,Event { t:"up", x:520.0, y:760.0 })
+    step(mut a,c,Event { t:"in", k:"edit", v:"look <here>" })
+    step(mut a,c,Event { t:"down", x:900.0, y:800.0 })
+    step(mut a,c,Event { t:"up", x:900.0, y:800.0 })
+    a.sel = ["n:${a.project.brains[0].nodes[0].id}"]
+    step(mut a,c,Event { t:"cmd", k:"comment-here" })
+    step(mut a,c,Event { t:"cmd", k:"post", v:"why?" })
+    let b = load(std.bytes.of_str(save(a.project)),c)?.brains[0].clone()
+    assert b.marks.len() == 2
+    assert b.marks.any({ m => m.text == "look <here>" })
+    assert b.comments.len() == 1
+    assert thread_html(a).contains("why?")
+}
+
+test "groups fold, open and come apart without losing a node" {
+    let (a,c) = provide { std.sys.Host } { open_here(SAMPLE)? }
+    let count = a.project.brains[0].nodes.len()
+    step(mut a,c,Event { t:"key", k:"a", ctrl:true })
+    step(mut a,c,Event { t:"key", k:"g", ctrl:true })
+    assert a.project.brains[0].groups.len() == 1
+    let id = a.project.brains[0].groups[0].id.clone()
+    toggle_group(mut a,id)
+    assert !a.project.brains[0].groups[0].collapsed
+    step(mut a,c,Event { t:"key", k:"g", ctrl:true, shift:true })
+    assert a.project.brains[0].groups.is_empty()
+    assert a.project.brains[0].nodes.len() == count
+}
+
+test "copies get ids of their own and keep their wires" {
+    let (a,c) = provide { std.sys.Host } { open_here(SAMPLE)? }
+    let (nodes,wires) = (a.project.brains[0].nodes.len(),a.project.brains[0].wires.len())
+    step(mut a,c,Event { t:"key", k:"a", ctrl:true })
+    step(mut a,c,Event { t:"cmd", k:"copy" })
+    let text = a.clip.clone()
+    step(mut a,c,Event { t:"paste", v:text })
+    assert a.project.brains[0].nodes.len() == nodes*2
+    assert a.project.brains[0].wires.len() == wires*2
+    let ids = Set.new<str>()
+    for n in a.project.brains[0].nodes { assert ids.insert(n.id.clone()) }
+    assert a.project.brains[0].wires.all({ w => w.whole })
+}
+
+test "the page gets shapes, only the markup that changed, and a state to start again from" {
+    let (cat,file) = provide { std.sys.Host } { (build_catalog()?,std.sys.Fs.read(SAMPLE)?) }
+    let d = sit_down(3,[],cat)
+    let one = advance(mut d,std.bytes.of_str("[{\"t\":\"size\",\"x\":1200,\"y\":800},{\"t\":\"load\",\"k\":\"x\"}]"),file)
+    assert one.ops.len() > 200
+    assert one.parts.contains("Score limit")
+    assert advance(mut d,std.bytes.of_str("[{\"t\":\"move\",\"x\":5,\"y\":5}]"),[]).parts == ""
+    let menu = advance(mut d,std.bytes.of_str("[{\"t\":\"cmd\",\"k\":\"menu:file\"}]"),[])
+    assert menu.parts.contains("\"menu\"") && !menu.parts.contains("\"panel\"")
+    let again = sit_down(4,pack_up(d),cat)
+    assert again.app.project.brains.len() == d.app.project.brains.len()
+    assert advance(mut again,[],[]).parts.contains("\"panel\"")
+    assert sit_down(5,[1,2,3],cat).app.project.brains.is_empty()
+}
+
+test "a model reads, comments and edits, and a bad step undoes the whole edit" {
+    let (person,c) = provide { std.sys.Host } { open_here(SAMPLE)? }
+    let a = seat(person.project,"room",5,1000)
+    let call = "{\"steps\":[{\"do\":\"connect\",\"from\":\"B1:N1.killing_unit\",\"to\":\"B1:N4.object\"},{\"do\":\"set\",\"pin\":\"B1:N5.operand_b\",\"value\":\"30\"}]}"
+    let (seen,_) = agent_do(mut a,c,"overview",.Null)
+    assert seen.contains("object-scope-needs-object: B1:N4")
+    let (_,bad) = agent_do(mut a,c,"edit",std.json.Value.parse(call.replace("operand_b","nothing"))?)
+    assert bad
+    assert a.outbox.is_empty()
+    let (_,refused) = agent_do(mut a,c,"edit",std.json.Value.parse(call)?)
+    assert !refused
+    assert a.outbox.len() == 2
+    // It reaches the person's page as one step they can undo.
+    enter(mut person,"room")
+    let reply = std.json.encode(Reply { rev:2, model:a.outbox.clone() })
+    step(mut person,c,Event { t:"heard", v:reply })
+    assert person.project.brains[0].nodes[4].pins.any({ p => p.value == "30" })
+    step(mut person,c,Event { t:"key", k:"z", ctrl:true })
+    assert person.project.brains[0].nodes[4].pins.any({ p => p.value == "25" })
+}
+
+test "others' changes wait for a drag to end, and mine win while they're unsent" {
+    let (a,c) = provide { std.sys.Host } { open_here(SAMPLE)? }
+    enter(mut a,"room")
+    let n = a.project.brains[0].nodes[0].clone()
+    let key = "n:${n.id}"
+    let far = n.clone()
+    far.x += 800
+    let reply = std.json.encode(Reply { rev:2, changes:[Change { brain:"limit", key:key.clone(), value:node_json(far) }] })
+    a.drag = Drag { kind:"move" }
+    step(mut a,c,Event { t:"heard", v:reply.clone() })
+    assert a.project.brains[0].nodes[0].x == n.x
+    a.drag = Drag {}
+    step(mut a,c,Event { t:"beat" })
+    assert a.project.brains[0].nodes[0].x == n.x+800
+    a.sel = [key]
+    step(mut a,c,Event { t:"key", k:"ArrowDown" })
+    assert !a.outbox.is_empty()
+    let mine = a.project.brains[0].nodes[0].y
+    step(mut a,c,Event { t:"heard", v:reply })
+    assert a.project.brains[0].nodes[0].y == mine
+}
+
+test "a reply's addresses lead to nodes, and nothing else does" {
+    let (a,_) = provide { std.sys.Host } { open_here(SAMPLE)? }
+    assert citations(a.project,"See B1:N4, then B2:N1. Not B9:N1 or B1:N400; B1:N4 again.") == [(0u64,3u64),(1u64,0u64)]
+}
+
+priv fn tied(x: f64, y: f64, u: f64, v: f64) -> Tie needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    let (a,c) = open_here(SAMPLE)?
+    // Across the level wire from On Player Killed to Branch.
+    let (px,py) = pin_spot(a,0,"exec_out",false)
+    step(mut a,c,Event { t:"key", k:"t" })
+    drag(mut a,c,px+60.0+x,py+y,px+60.0+u,py+v)
+    let kept = load(std.bytes.of_str(save(a.project)),c)?
+    assert kept.brains[0].ties.len() == 1
+    kept.brains[0].ties[0].clone()
+}
+
+test "a tie lies along the line it's drawn with, whichever way that is" {
+    provide { std.sys.Host } {
+        assert tied(0.0,-40.0,0.0,40.0)?.angle == 0
+        assert tied(0.0,40.0,0.0,-40.0)?.angle == 0
+        assert tied(-40.0,-40.0,40.0,40.0)?.angle == 315
+        assert tied(-40.0,40.0,40.0,-40.0)?.angle == 45
+    }
+}
+
+test "a tie keeps its angle and spacing, turns and spreads" {
+    let (a,c) = provide { std.sys.Host } { open_here(SAMPLE)? }
+    let t = tie_from(std.json.Value.parse("{\"id\":\"t1\",\"x\":4,\"y\":5,\"angle\":90,\"spacing\":7.5}")?)
+    assert t.angle == 90 && t.spacing == 7.5
+    assert tie_json(t).encode() == "{\"id\":\"t1\",\"x\":4,\"y\":5,\"angle\":90,\"spacing\":7.5}"
+    a.project.brains[0].ties.push(t)
+    a.project.brains[0].wires[0].via = ["t1"]
+    a.sel = ["t:t1"]
+    step(mut a,c,Event { t:"key", k:"r" })
+    step(mut a,c,Event { t:"key", k:"]" })
+    assert a.project.brains[0].ties[0].angle == 135
+    assert a.project.brains[0].ties[0].spacing == 8.5
+    assert a.tool == "select"
+}
+
+test "a node follows the pointer, then glides to the grid while its wires swing to rest" {
+    let (a,c) = provide { std.sys.Host } { open_here(SAMPLE)? }
+    let i = node_of(a,"Compare")
+    let was = a.project.brains[0].nodes[i].x
+    let k = a.camera()
+    let x = (was.to_f64()+60.0-k.x)*k.z
+    let y = (a.project.brains[0].nodes[i].y.to_f64()+10.0-k.y)*k.z
+    let _ = paint(mut a)
+    a.acts.clear()
+    step(mut a,c,Event { t:"down", x, y })
+    step(mut a,c,Event { t:"move", x:x+37.0*k.z, y })
+    assert a.project.brains[0].nodes[i].x == was+37
+    let _ = paint(mut a)
+    assert a.acts.any({ s => s.contains("frame") })
+    step(mut a,c,Event { t:"up", x:x+37.0*k.z, y })
+    assert a.project.brains[0].nodes[i].x == snap(was+37)
+    // It comes to rest, and then asks for no more frames.
+    let frames: u64 = 0
+    let on = true
+    while on && frames < 400 {
+        frames += 1
+        a.acts.clear()
+        tick(mut a.motion,frames.to_f64()*16.0)
+        let _ = paint(mut a)
+        on = !a.acts.is_empty()
+    }
+    assert frames > 10 && frames < 200
+    assert !a.motion.swings.any({ s => s.ox != 0.0 || s.oy != 0.0 })
+}
+
+test "a tool stays in hand until another is taken" {
+    let (a,c) = provide { std.sys.Host } { open_here(SAMPLE)? }
+    for t in ["box","arrow","frame","cut","tie"] {
+        step(mut a,c,Event { t:"cmd", k:"tool:$t" })
+        drag(mut a,c,400.0,650.0,600.0,740.0)
+        assert a.tool == t
+    }
+    step(mut a,c,Event { t:"cmd", k:"tool:text" })
+    let marks = a.project.brains[0].marks.len()
+    step(mut a,c,Event { t:"down", x:520.0, y:760.0 })
+    step(mut a,c,Event { t:"in", k:"edit", v:"here" })
+    step(mut a,c,Event { t:"down", x:900.0, y:800.0 })
+    assert a.tool == "text" && a.edit.kind == ""
+    assert a.project.brains[0].marks.len() == marks+1
+    assert a.project.brains[0].marks[marks].points == [a.gx(520.0).to_i64(),a.gy(760.0).to_i64()]
+    step(mut a,c,Event { t:"cmd", k:"tool:box" })
+    step(mut a,c,Event { t:"cmd", k:"brush:size:3" })
+    step(mut a,c,Event { t:"cmd", k:"brush:fill:none" })
+    drag(mut a,c,400.0,650.0,600.0,740.0)
+    let made = a.project.brains[0].marks[marks+1].clone()
+    assert made.size == 10 && made.fill == "none"
+    a.sel = ["m:${made.id}"]
+    step(mut a,c,Event { t:"cmd", k:"style:dash:dot" })
+    step(mut a,c,Event { t:"in", k:"style:color", v:"#12ab34" })
+    let kept = load(std.bytes.of_str(save(a.project)),c)?.brains[0].marks[marks+1].clone()
+    assert kept.dash == "dot" && kept.color == "#12ab34"
+    step(mut a,c,Event { t:"key", k:"Escape" })
+    assert a.tool == "select"
+}
+
+test "a pinch zooms about the fingers, coasts when they lift, and stops" {
+    let (a,c) = provide { std.sys.Host } { open_here(SAMPLE)? }
+    zoom_at(mut a,0.0,0.0,0.3)
+    let before = a.camera()
+    let gx = before.x+500.0/before.z
+    let at: f64 = 0.0
+    tick(mut a.motion,at)
+    for i in 0..10 {
+        step(mut a,c,Event { t:"wheel", x:500.0, y:300.0, dy:-4.0, ctrl:true, b:1 })
+        at += 16.0
+        tick(mut a.motion,at)
+        drift(mut a)
+    }
+    let lifted = a.camera().z
+    assert lifted > before.z*1.3
+    let frames: u64 = 0
+    let on = true
+    while on && frames < 400 {
+        frames += 1
+        a.acts.clear()
+        at += 16.0
+        tick(mut a.motion,at)
+        drift(mut a)
+        on = !a.acts.is_empty()
+    }
+    assert frames > 15 && frames < 150
+    assert a.camera().z > lifted*1.2
+    assert std.f64.abs(a.camera().x+500.0/a.camera().z-gx) < 0.01
+    // Only what follows the view is drawn again.
+    a.stale = false
+    step(mut a,c,Event { t:"wheel", x:500.0, y:300.0, dy:30.0, b:1 })
+    assert !a.stale && a.turned
+}
+
+test "a pasted Waypoint link loads without another click" {
+    let c = provide { std.sys.Host } { open_catalog(build_catalog()?) }
+    let link = "https://www.halowaypoint.com/halo-infinite/ugc/modes/25bc0d7d-268a-459d-a1f0-9e277b5df07f"
+    for e in [Event { t:"in", k:"link", v:link.clone() }, Event { t:"paste", v:link.clone() }] {
+        let a = App.fresh(7)
+        step(mut a,c,e)
+        assert a.busy != "" && a.acts.any({ s => s.contains("\"waypoint\"") })
+    }
+    let a = App.fresh(7)
+    step(mut a,c,Event { t:"in", k:"link", v:"https://www.halowaypoint.com/halo-infinite/ugc" })
+    assert a.busy == ""
+}
+
+test "the zoom where nodes become titles can be set, and is remembered" {
+    let (a,c) = provide { std.sys.Host } { open_here(SAMPLE)? }
+    assert a.far_at == 0.5
+    run(mut a,c,"dialog:settings","")
+    a.acts.clear()
+    step(mut a,c,Event { t:"in", k:"far", v:"30" })
+    assert a.far_at == 0.3 && a.acts[0].contains("\"far\":30")
+    a.acts.clear()
+    step(mut a,c,Event { t:"cmd", k:"colors:halo" })
+    assert a.colors == "halo" && a.acts[0].contains("\"colors\":\"halo\"")
+    assert dialog_html(a).contains("30%")
+    step(mut a,c,Event { t:"in", k:"far", v:"junk" })
+    assert a.far_at == 0.5
+}
+
+test "a report counts and names what's wrong, and a script's name can't ping anyone" {
+    let (a,_) = provide { std.sys.Host } { open_here(SAMPLE)? }
+    let p = a.project.clone()
+    p.name = "@everyone **hi**"
+    add_question(mut p,"Ann","Score never goes up",5)
+    let r = report_of(p)
+    assert r.errors+r.warnings > 0
+    assert r.comments == 1
+    assert r.problems[0].title != "" && r.problems[0].at != ""
+    assert !r.post.contains("@")
+    let again = report_of(provide { std.sys.Host } { load(std.bytes.of_str(save(p)),open_catalog(build_catalog()?))? })
+    assert again.comments == 1
+}

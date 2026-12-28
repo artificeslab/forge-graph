@@ -1,0 +1,64 @@
+namespace scope
+
+//! Problems, one group a kind, with each thing it's wrong with: a line each, opened for why.
+
+/// What a problem is about: a variable or event by its own name, else the node.
+priv fn issue_subject(b: Brain, x: Issue) -> str {
+    if !x.blocks.is_empty() { return "${x.blocks[0].len()} nodes, ${x.blocks.len()} times" }
+    let .Some(i) = b.find(x.node) else { return "This brain" }
+    if x.wide && b.nodes[i].symbol != "" { symbol_name(b.nodes[i].symbol) } else { b.nodes[i].title.clone() }
+}
+
+priv fn side_issues(a: App) -> str {
+    let many = a.project.brains.len() > 1
+    let h = side_top("Problems",kit.tool("side-set:hints:","info",if a.side.hints { "Hide hints" } else { "Show hints" },"",a.side.hints),kit.search("find",a.find,"Filter"))
+    let here = a.project.brains[a.at].issues.count({ x => a.side.hints || x.level != "info" })
+    let all: u64 = 0
+    for b in a.project.brains { all += b.issues.count({ x => a.side.hints || x.level != "info" }) }
+    if many { h.push("<div class='side-find'>${kit.segments("side-set:where",[("here","This brain  $here"),("all","All  $all")],if a.side.everywhere { "all" } else { "here" })}</div>") }
+    // Kinds in the order they matter: errors, then warnings, then hints, the most frequent first.
+    let codes = Map.new<str,u64>()
+    let kinds: Vec<(u64, u64, str, str)> = []
+    let found: Vec<Vec<(u64, u64)>> = []
+    let total: u64 = 0
+    // The brains in the file's order, whichever is on screen: a list that moves loses its reader.
+    for g in 0..a.project.brains.len() {
+        if !a.side.everywhere && g != a.at { continue }
+        let b = a.project.brains[g]
+        for i in 0..b.issues.len() {
+            let x = b.issues[i]
+            if !a.side.hints && x.level == "info" { continue }
+            if a.find.trim() != "" && !passes(a.find.trim(),"${kind_title(x.code)} ${x.message} ${issue_subject(b,x)} ${b.name}") { continue }
+            let k = codes.lookup("${x.level}/${x.code}") ?? found.len()
+            if k == found.len() { codes.insert("${x.level}/${x.code}",k); found.push([]); kinds.push((level_order(x.level),k,x.level.clone(),x.code.clone())) }
+            found[k].push((g,i))
+            total += 1
+        }
+    }
+    kinds.sort_by({ x, y => std.Ord.cmp((x.0,found[y.1].len(),x.1),(y.0,found[x.1].len(),y.1)) })
+    h.push("<div class='list problems'>")
+    if total == 0 { h.push("<p class='none'>${if a.find.trim() != "" { "No match" } else { "No problems found" }}</p>") }
+    for (_,k,level,code) in kinds {
+        let items = found[k]
+        let key = "issues/$level/$code"
+        // A long list starts folded, so all its kinds are seen at once.
+        let open = is_open(a,key,total <= 30 || a.find.trim() != "")
+        h.push(kit.head("fold:$key",kind_title(code),kit.Row { glyph:level_glyph(level), tone:level_tone(level), caret:caret(open), count:"${items.len()}", tip:a.project.brains[items[0].0].issues[items[0].1].message.clone() }))
+        if !open { continue }
+        let many = if items.len() > 1 { fixable(a,code) } else { 0 }
+        if many > 1 { h.push("<div class='line fix-all'>${kit.button("fix-all:$code","wrench","Fix all $many",kit.Look { style:"quiet" })}</div>") }
+        for n in 0..std.num.min(items.len(),200) {
+            let (g,i) = items[n]
+            let b = a.project.brains[g]
+            let x = b.issues[i]
+            let why = why_key(b,x)
+            let more = is_open(a,why,false)
+            let brief = issue_brief(a.project,b,x)
+            let place = if a.project.brains.len() > 1 && a.side.everywhere { brain_name(a.project,g) } else { "" }
+            h.push(kit.row("${place_key(x)}:$g:${x.node}",issue_subject(b,x),kit.Row { inside:true, detail:if brief == kind_title(x.code) { "" } else { brief }, caret:caret(more), fold:"fold:$why", tip:x.message.clone(), count:place, on:g == a.at && a.sel.contains("n:${x.node}"), find:finding(a) }))
+            if more { h.push("<div class='more'>${kit.explain(x.message)}${ways_to_fix(a,g,i)}${near_rows(a,b,x,40,x.node)}</div>") }
+        }
+        if items.len() > 200 { h.push("<p class='none'>${items.len()-200} more. Filter to see them.</p>") }
+    }
+    "$h</div>"
+}

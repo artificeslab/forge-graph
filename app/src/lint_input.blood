@@ -1,0 +1,152 @@
+namespace scope
+
+//! What each input holds: what Forge won't build without, what it refuses, and values that can't
+//! do what they're there for.
+
+/// Inputs the catalogue marks as needed that the game's own rules don't.
+priv const SPARE: [str; 7] = ["Lookback Time","Consider Preservation","Is Ally Sound","Is Enemy Sound","Stop Ally Sound","Stop Enemy Sound","CoOp Scalar"]
+
+priv fn is_needed(n: Node, p: Pin) -> bool {
+    if n.game == "Get Firefight Custom Set State" || n.game == "Set Global AI Difficulty" { return false }
+    if n.game == "AI Wave" { return p.alias == "Wave Type" }
+    if p.menu { return p.alias == "Sound Tag" && !n.game.starts_with("Play Audio") || n.game == "Set NavMarker Icon Advanced" }
+    p.required && !one_of(SPARE,p.alias) || p.alias == "DeathContext" || n.game == "Set Player Camo"
+}
+
+priv fn check_inputs(b: Brain, l: Links, i: u64, mut out: Vec<Issue>) {
+    let n = b.nodes[i]
+    if n.kind == "unknown" {
+        report(mut out,b,i,"","error","unknown-node","The linter does not know the node \"${n.def}\", and did not check it.")
+        return
+    }
+    if n.game == "" {
+        report(mut out,b,i,"","warning","not-in-game","Halo Infinite has no \"${n.name}\" node. The game cannot run it.")
+    } else if n.retired != "" && n.category == "From game files" {
+        report(mut out,b,i,"","info","legacy-node","Forge does not list this old node now. Fix: Use \"${n.retired}\" in new scripts.")
+    }
+    for p in n.pins {
+        if p.strange != "" && p.strange == p.value && p.wires == 0 {
+            report(mut out,b,i,p.id,"error","value-not-in-game","The game has no ${if p.ty == "string" { "word" } else { "choice" }} \"${p.value}\" for \"${pin_name(p)}\". Fix: Select a value from the list.")
+        }
+        if !p.input || p.ty == "exec" || p.wires > 0 || p.value != "" { continue }
+        if is_needed(n,p) {
+            report(mut out,b,i,p.id,"error","required-input",if p.menu { "\"${pin_name(p)}\" is not selected. Forge cannot build the script. Fix: Select a value." } else { "\"${pin_name(p)}\" is empty. Forge cannot build the script. Fix: Type a value, or connect a wire." })
+        } else if p.alias == "EntryId" && n.game == "Object Reference" && n.value("forge_object") == "" {
+            report(mut out,b,i,p.id,"error","required-input","No object is selected. Forge cannot build the script. Fix: Select an object.")
+        } else if p.alias == "Sound Tag" && n.game.starts_with("Play Audio") {
+            report(mut out,b,i,p.id,"warning","menu-setting-empty","No sound is selected, so nothing plays. Fix: Select a sound.")
+        } else if n.op == "set" && p.id == "value" && p.ty is "number" | "boolean" | "team" | "string" {
+            report(mut out,b,i,p.id,"warning","sets-nothing","\"${pin_name(p)}\" is empty, so this node clears the variable${if p.ty == "boolean" { ". It does not set it to false" } else if p.ty == "number" { ". It does not set it to 0" } else { "" }}. Fix: Type a value.")
+        }
+    }
+    if is_unset(n) && n.value("entryid") != "" && !l.out[i].is_empty() {
+        report(mut out,b,i,"entryid","warning","no-object-selected","This node does not point to an object: its EntryId is 65535. The nodes it connects to get no object. Fix: In Forge, select the object on this node.")
+    } else if n.game == "Object Reference" && n.value("entryid") == "0" && !l.out[i].is_empty() {
+        let name = n.value("forge_object")
+        report(mut out,b,i,"entryid","warning","first-object-selected","EntryId 0 is the first object in the map${if name == "" { "" } else { ", \"$name\"" }}. It is possible that this is not the object you want. Fix: Make sure that the object is correct. If it is not, select the correct object in Forge.")
+    }
+    check_reads(b,l,i,mut out)
+    check_object(b,i,mut out)
+    check_values(b,l,i,mut out)
+}
+
+/// An Object Reference that points at nothing: 65535 is none.
+priv fn is_unset(n: Node) -> bool { n.game == "Object Reference" && n.value("forge_object") == "" && n.value("entryid") is "" | "65535" }
+
+/// Have it say so in place of a name.
+priv fn mark_unset(mut n: Node) {
+    let none = is_unset(n)
+    for p in mut n.pins { if p.id == "forge_object" { p.preset = if none { "no object" } else { "" } } }
+}
+
+priv fn is_variable(n: Node) -> bool { n.op is "get" | "set" | "increment" | "toggle" }
+
+/// The first value from play that feeds a node, by title, or "".
+priv fn runtime_source(b: Brain, l: Links, node: u64) -> str {
+    let checked: Vec<u64> = [node]
+    checked.append_move(sources_of(b,l,node))
+    for i in checked {
+        let n = b.nodes[i]
+        if n.kind == "event" || n.kind == "action" || is_variable(n) { return n.title.clone() }
+    }
+    ""
+}
+
+/// Events and Declares run as the script loads. The game's rule RestrictedInputNodeCategory
+/// keeps variables off them.
+priv fn check_reads(b: Brain, l: Links, i: u64, mut out: Vec<Issue>) {
+    let n = b.nodes[i]
+    for w in l.into[i] {
+        let wire = b.wires[w]
+        if wire.ty == "exec" { continue }
+        let p = n.pins[wire.into]
+        let from = b.nodes[wire.from]
+        if (n.kind == "event" || n.kind == "declaration") && is_variable(from) {
+            report(mut out,b,i,p.id,"error","variable-into-event","${if n.kind == "event" { "An event" } else { "A Declare node" }} cannot read a variable. Forge cannot build the script. Fix: Remove the wire from \"${pin_name(p)}\", and type a value.")
+            beside(mut out,b,[wire.from])
+            continue
+        }
+        let reads = if n.kind == "declaration" { "load" } else { p.reads.clone() }
+        if reads == "" { continue }
+        let culprit = runtime_source(b,l,wire.from)
+        if culprit == "" { continue }
+        if reads == "load" {
+            report(mut out,b,i,p.id,"error","declaration-not-static","The game reads \"${pin_name(p)}\" when the script loads. \"$culprit\" has no value at that time. Fix: Remove the wire, and type a value.")
+            beside(mut out,b,[wire.from])
+        } else {
+            report(mut out,b,i,p.id,"info","read-at-round-start","The game reads \"${pin_name(p)}\" only when a round starts. A later change has no effect until the next round.")
+            beside(mut out,b,[wire.from])
+        }
+    }
+}
+
+/// An Object variable is found by its object. The other scopes never look at that pin.
+priv fn check_object(b: Brain, i: u64, mut out: Vec<Issue>) {
+    let n = b.nodes[i]
+    if !is_variable(n) || n.symbol == "" { return }
+    let on_object = n.symbol.starts_with("variable/Object/")
+    for p in n.pins {
+        if !p.input || p.ty != "object" || p.id == "value" || p.alias != "Object" { continue }
+        if on_object && p.wires == 0 {
+            report(mut out,b,i,p.id,"error","object-scope-needs-object",if n.op == "get" {
+                "This variable has one value for each object, but \"Object\" is not connected. This node never gets a value. Fix: Connect an object."
+            } else { "This variable has one value for each object, but \"Object\" is not connected. This node has no effect. Fix: Connect an object." })
+        } else if !on_object && p.wires > 0 {
+            report(mut out,b,i,p.id,"warning","object-pin-ignored","This variable has ${scope_word(n.symbol)} scope, so the wire to \"Object\" has no effect. Fix: Remove the wire, or use Object scope on all the nodes of this variable.")
+        }
+    }
+}
+
+priv fn check_values(b: Brain, l: Links, i: u64, mut out: Vec<Issue>) {
+    let n = b.nodes[i]
+    if n.game == "Divide" && number_in(n,"Operand B") is .Some(v) && v == 0.0 {
+        report(mut out,b,i,"operand_b","warning","divide-by-zero","\"Operand B\" is 0, so the result is always 0. Fix: Type a different number.")
+    }
+    if n.game == "Every N Seconds" && number_in(n,"Seconds") is .Some(v) && v <= 0.0 {
+        report(mut out,b,i,"seconds","warning","every-tick","\"Seconds\" is ${n.value("seconds")}, so this event runs on every tick. Fix: Type a larger number.")
+    }
+    if n.game == "Random Boolean" && number_in(n,"Percent Weighting") is .Some(v) && (v <= 0.0 || v >= 100.0) {
+        report(mut out,b,i,"","warning","random-fixed","\"Percent Weighting\" is ${if v <= 0.0 { "0 or less, so the result is always false" } else { "100 or more, so the result is always true" }}. Fix: Type a number between 0 and 100.")
+    }
+    if n.game is "Get Object at Index" | "Get Item at Index" {
+        if number_in(n,"Index") is .Some(v) && v < 1.0 {
+            report(mut out,b,i,"index","error","index-from-one","\"Index\" is ${n.value("index")}, but the first item in a list is 1. This node finds nothing. Fix: Type 1 or more.")
+        } else if pin_of(n,"Index",true) is .Some(p) && feed(b,l,i,p) is .Some(w) {
+            let from = b.nodes[b.wires[w].from]
+            if from.game == "Random" && (number_in(from,"Min") is .Some(low) && low < 1.0) {
+                report(mut out,b,i,"index","warning","index-from-one","The Random node can give ${from.value("min")}, but the first item in a list is 1. This node then finds nothing. Fix: Set \"Min\" on the Random node to 1.")
+                beside(mut out,b,[b.wires[w].from])
+            }
+        }
+    }
+    if n.game is "Add Menu Item" | "Get Menu Item At Index" | "Remove Menu Item At Menu Index" && number_in(n,"Menu Index") is .Some(v) && (v < 1.0 || v >= 9.0) {
+        report(mut out,b,i,"","error","menu-slot","\"Menu Index\" is ${n.value("menu_index")}, but a menu has only slots 1 to 8. Fix: Type a number from 1 to 8.")
+    }
+    if n.game.starts_with("Push Splash to ") && number_in(n,"Duration in Seconds") is .Some(v) {
+        if v >= 60.0 {
+            report(mut out,b,i,"","warning","known-splash-forever","A splash of 60 seconds or more stays on the screen permanently. Fix: Type less than 60 seconds.")
+        } else if v < 2.5 {
+            report(mut out,b,i,"","info","known-splash-minimum","The game shows each splash for 2.5 seconds or more.")
+        }
+    }
+}

@@ -1,0 +1,165 @@
+namespace server
+
+//! Fetches a published map, mode or prefab's file. The file's address needs the version, which
+//! a Waypoint link doesn't have, so the public page is asked for it, as a browser with no
+//! account would. That's the slow part, so what it said and the
+//! scripts are kept: the next time is from here, and a newer version is looked for afterwards.
+//! Addresses are built here: a link only says which kind and which ids.
+
+priv const SITE: str = "https://www.halowaypoint.com/halo-infinite/ugc"
+priv const BLOBS: str = "https://blobs-infiniteugc.svc.halowaypoint.com/ugcstorage"
+
+priv fn fetching(url: str, more: Vec<str>) -> std.sys.Command {
+    let words: Vec<str> = ["curl","-q","--globoff","--fail","--silent","--proto","=https",
+        "--compressed","--max-time","24","--max-filesize","33554432","--user-agent","Mozilla/5.0 (halo-node-graph)"]
+    words.append_cloned(more)
+    words.push("--")
+    words.push(url.clone())
+    std.sys.argv_command(words)
+}
+
+/// Ask an asset's page for its version and name. Both are near its top, so the rest of it
+/// isn't waited for.
+priv fn look_up(url: str, store: str, id: str) -> Option<(str, str)> needs { std.sys.Process } {
+    let cmd = fetching(url,["--no-buffer"])
+    cmd.stdout = std.sys.Stream.Capture
+    let started: Option<std.sys.PipeChild> = try std.sys.spawn_stdin(cmd)
+    let .Some(child) = started else { return .None }
+    let page = std.bytes.Bytes.new()
+    let found: Option<(str, str)> = .None
+    while found.is_none() && page.len() < 8000000 {
+        let more: Option<u64> = try child.read_some(mut page)
+        if (more ?? 0) == 0 { break }
+        // A letter cut in half is whole after the next piece.
+        let text: Option<str> = try page.to_str()
+        found = published(text ?? "",store,id)
+    }
+    child.abort()
+    found
+}
+
+priv fn download(url: str, file: str) -> bool needs { std.sys.Process } {
+    let cmd = fetching(url,["--output",file.clone()])
+    let output: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    output.is_some()
+}
+
+/// What a page says of an asset: its version, from where its pictures or files are, and name.
+priv fn published(page: str, store: str, id: str) -> Option<(str, str)> {
+    let mark = "/ugcstorage/$store/$id/"
+    let at = (page.find(mark) ?? return .None)+mark.len()
+    if at+36 > page.len() { return .None }
+    let version = std.text.lower(page[at..at+36])
+    if !uuid(version) { return .None }
+    let name = ""
+    let from = page.find("<title>") ?? page.len()
+    let end = page.find_from("</title>",from) ?? page.len()
+    if end < page.len() { name = page[from+7..end].clone() }
+    for (code,letter) in [("&lt;","<"),("&gt;",">"),("&quot;","\""),("&#x27;","'"),("&#39;","'"),("&amp;","&")] { name = name.replace(code,letter) }
+    .Some((version,name.replace(" - UGC - Halo Infinite","")))
+}
+
+priv fn uuid(id: str) -> bool {
+    if id.len() != 36 { return false }
+    for i in 0..id.len() {
+        if i == 8 || i == 13 || i == 18 || i == 23 { if id.byte(i) != 45 { return false } }
+        else if std.enc.hex_nibble(id.byte(i)).is_none() { return false }
+    }
+    true
+}
+
+/// The kind, id and, in a file's own address, version in a link: `…/ugc/modes/<id>`, with
+/// whatever follows. A whole post will do: its first such link is taken.
+priv fn link_parts(link: str) -> Option<(str, str, str)> {
+    let cut = link.clone()
+    for mark in ["?","#"," ","\n","\t","<",">","(",")","[","]","|","*","\"","'",",","!",":"] { cut = cut.replace(mark,"/") }
+    let bits = [std.text.lower(b) for b in cut.split("/")]
+    for i in 1..bits.len() {
+        let kind = match bits[i-1] { "maps" | "map" => "maps", "modes" | "mode" | "ugcgamevariant" | "ugcgamevariants" => "modes", "prefabs" | "prefab" => "prefabs", _ => "" }
+        if kind == "" || !uuid(bits[i]) { continue }
+        let version = bits.get_cloned(i+1) ?? ""
+        return .Some((kind.clone(),bits[i].clone(),if uuid(version) { version.clone() } else { "" }))
+    }
+    .None
+}
+
+/// What's kept of an asset, beside its scripts.
+@derive(std.Json)
+pub struct Kept {
+    version: str
+    name: str
+    report: scope.Report
+}
+
+/// An asset's scripts, as the page and a new project take them.
+priv struct Parcel { kept: Kept, file: str, old: bool, why: str = "" }
+
+priv fn no_parcel(why: str) -> Parcel { Parcel { kept:Kept { version:"", name:"", report:scope.Report { name:"" } }, file:"", old:false, why:why.clone() } }
+
+priv fn kept_at(dir: str, id: str) -> Option<Kept> needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text("$dir/$id.json")
+    (try std.json.decode<Kept>(text ?? "")).ok()
+}
+
+/// Which reading of the game's files made what's kept. A new one makes them all again.
+priv const MADE: str = ".2"
+
+/// The scripts at a link. `have` is the version a page got from here, so then there's only
+/// something to give when a newer one is out; `fresh` looks for one before giving what's kept.
+/// The map's file is 8 MB, nearly all of it objects, so only its scripts are kept: a hundredth.
+priv fn from_link(link: str, have: str, fresh: bool, root: str, c: scope.Catalog) -> Parcel needs { std.sys.Random, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let .Some((kind,id,version)) = link_parts(link) else { return no_parcel("Paste a map, mode or prefab's Waypoint link") }
+    let dir = "$root/waypoint"
+    std.sys.Fs.make_dir_all(dir)?
+    let old = kept_at(dir,id)
+    if old is .Some(k) {
+        let file = "$dir/$id-${k.version}.gz"
+        if have == "" && !fresh && k.version.ends_with(MADE) && (version == "" || "$version$MADE" == k.version) && std.sys.Fs.exists(file)? { return Parcel { kept:k.clone(), file, old:true } }
+    }
+    let (shelf,file) = match kind { "maps" => ("map","map.mvar"), "modes" => ("ugcgamevariant","forgemode.mvar"), _ => ("prefab","prefab.mvar") }
+    let next = Kept { version:"$version$MADE", name:"", report:scope.Report { name:"" } }
+    if version == "" {
+        let .Some((v,name)) = look_up("$SITE/$kind/$id",shelf,id) else { return no_parcel("Waypoint has nothing at that link") }
+        next.version = "$v$MADE"
+        next.name = name
+    }
+    if have != "" && next.version == have { return no_parcel("") }
+    let out = "$dir/$id-${next.version}.gz"
+    if old is .Some(k) && k.version == next.version && std.sys.Fs.exists(out)? { return Parcel { kept:k.clone(), file:out, old:false } }
+    let path = "$dir/${token()}.file"
+    defer { std.sys.Fs.remove(path) ?? () }
+    if !download("$BLOBS/$shelf/$id/${next.version[0..36]}/$file",path) { return no_parcel("It has no scripts file") }
+    let raw = std.sys.Fs.read(path)?
+    let loaded: Option<scope.Project> = try scope.load(raw,c)
+    let .Some(p) = loaded else { return no_parcel(if scope.scriptless(raw) { "It has no scripts" } else { "Its scripts couldn't be read" }) }
+    if next.name != "" { p.name = next.name.clone() }
+    next.report = scope.report_of(p)
+    std.sys.Fs.write_atomic(out,std.compress.gzip.compress(std.bytes.of_str(scope.save(p))))?
+    std.sys.Fs.write_atomic("$dir/$id.json",std.bytes.of_str(std.json.encode(next)))?
+    if old is .Some(k) && k.version != next.version { let _ = try std.sys.Fs.remove("$dir/$id-${k.version}.gz") }
+    Parcel { kept:next, file:out, old:false }
+}
+
+test "a page gives the version and name of the asset asked for" {
+    let id = "25bc0d7d-268a-459d-a1f0-9e277b5df07f"
+    let version = "e056e97f-6792-4a09-9919-4528cd8f7715"
+    let page = "<html><head><title>King &quot;of&quot; the Hill &amp; more - UGC - Halo Infinite</title><meta property=\"og:image\" content=\"https://x/ugcstorage/ugcgamevariant/$id/$version/images/thumbnail.jpg\"/>"
+    let .Some((found,name)) = published(page,"ugcgamevariant",id) else { fail std.Malformed { at:0 } }
+    assert found == version
+    assert name == "King \"of\" the Hill & more"
+    assert published(page,"map",id).is_none()
+    assert published(page[0..page.len()-60],"ugcgamevariant",id).is_none()
+    assert !uuid("../../files")
+}
+
+test "a pasted link gives its kind, id and any version" {
+    let id = "25bc0d7d-268a-459d-a1f0-9e277b5df07f"
+    let version = "e056e97f-6792-4a09-9919-4528cd8f7715"
+    for (link,at) in [("https://www.halowaypoint.com/halo-infinite/ugc/modes/$id",""),("  https://www.halowaypoint.com/en-us/halo-infinite/ugc/modes/$id?x=1#y ",""),("Hey, why does <https://www.halowaypoint.com/halo-infinite/ugc/modes/$id> not score? [this](https://x.y)",""),("https://blobs-infiniteugc.svc.halowaypoint.com/ugcstorage/ugcgamevariant/$id/$version/forgemode.mvar",version)] {
+        let .Some((kind,found,which)) = link_parts(link) else { fail std.Malformed { at:0 } }
+        assert kind == "modes"
+        assert found == id
+        assert which == at
+    }
+    assert link_parts("https://example.com/modes/not-an-id").is_none()
+}

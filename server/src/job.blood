@@ -1,0 +1,132 @@
+namespace server
+
+//! Reading a stranger's file and running the checks is done by a copy of this program that
+//! lives for one job: a file that breaks it breaks nothing else, its memory is given back, and
+//! nobody's typing waits for it. A job is JSON on its input; what it says is JSON, one a line.
+
+@derive(std.Json)
+pub struct Job {
+    /// waypoint, make, report, tool or ask.
+    do: str
+    root: str
+    site: str
+    room: str = ""
+    link: str = ""
+    have: str = ""
+    /// A tool's name and its arguments as JSON.
+    name: str = ""
+    args: str = ""
+    /// Who is here and what they have picked.
+    peers: Vec<scope.Peer> = []
+    /// What the person says goes wrong, and who they are; or the comment to answer.
+    question: str = ""
+    author: str = ""
+}
+
+@derive(std.Json)
+pub struct Said {
+    text: str = ""
+    bad: bool = false
+    changes: Vec<scope.Change> = []
+    /// Where the model is looking.
+    me: scope.Peer = scope.Peer { id:"" }
+    report: scope.Report = scope.Report { name:"" }
+    name: str = ""
+    version: str = ""
+    /// A packed graph, for the server to take.
+    file: str = ""
+    old: bool = false
+}
+
+/// How long a job may take, and the most it may say.
+priv const JOB_NS: u64 = 60000000000
+priv const ASK_NS: u64 = 600000000000
+priv const MOST_SAID: u64 = 67108864
+
+/// Have a copy of this program do a job, giving each line it says to `on`.
+priv fn have_done(job: Job, on: (Said) -> ()) needs { std.sys.Process, std.sys.Clock } {
+    let cmd = std.sys.argv_command(["/proc/self/exe","job"])
+    cmd.stdout = std.sys.Stream.Capture
+    let started: Option<std.sys.PipeChild> = try std.sys.spawn_stdin(cmd)
+    let .Some(child) = started else { return }
+    let until = std.sys.Clock.now()+(if job.do == "ask" { ASK_NS } else { JOB_NS })
+    let sent: Option<()> = try child.write_all(std.bytes.of_str(std.json.encode(job)))
+    child.close_stdin()
+    let heard = std.bytes.Bytes.new()
+    let from: u64 = 0
+    while sent.is_some() && heard.len() < MOST_SAID {
+        let now = std.sys.Clock.now()
+        if now >= until { break }
+        let more: Option<u64> = try child.read_within(mut heard,until-now)
+        if (more ?? 0) == 0 { break }
+        loop {
+            let end = std.bytes.find(heard,from,heard.len(),b"\n")
+            if end >= heard.len() { break }
+            let line = std.text.from_utf8_slice(heard.view_of()[from..end]) ?? ""
+            from = end+1
+            if (try std.json.decode<Said>(line)).ok() is .Some(s) { on(s) }
+        }
+    }
+    child.abort()
+}
+
+/// A job that says one thing.
+priv fn done(job: Job) -> Said needs { std.sys.Process, std.sys.Clock } {
+    let out = Said { text:"The server couldn't do that", bad:true }
+    have_done(job,{ s => out = s.clone() })
+    out
+}
+
+priv fn say(s: Said) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("${std.json.encode(s)}\n")? }
+
+/// The project as it stands now.
+priv fn open_project(j: Job, c: scope.Catalog) -> scope.Project needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let dir = folder(j.root,j.room)
+    let doc = std.compress.gzip.decompress(std.sys.Fs.read("$dir/doc.gz")?,MOST_SAID) ?? fail std.Malformed { at:0 }
+    let p = scope.load(doc,c)?
+    let (entries,_) = read_log(dir)?
+    scope.make_changes(mut p,[scope.Change { brain:e.brain.clone(), key:e.key.clone(), value:e.value.clone() } for e in entries],c)
+    p
+}
+
+/// The project with the model in it, as if it had the page open.
+priv fn sit(j: Job, c: scope.Catalog) -> scope.App needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    let seed: u64 = 0
+    for b in std.sys.Random.bytes(6) ?? [] { seed = seed*256+b.to_u64() }
+    let a = scope.seat(open_project(j,c)?,j.room,seed,clock())
+    a.peers = j.peers.clone()
+    a
+}
+
+/// Use a tool, and say what it changed and where it looked.
+priv fn use_tool(mut a: scope.App, c: scope.Catalog, name: str, args: std.json.Value) -> Said {
+    let (text,bad) = scope.agent_do(mut a,c,name,args)
+    let me = a.me.clone()
+    if a.at < a.project.brains.len() { me.brain = a.project.brains[a.at].id.clone() }
+    me.pick = a.sel.clone()
+    Said { text, bad, me, changes:std.mem.replace(mut a.outbox,Vec.new<scope.Change>()) }
+}
+
+pub fn do_job() needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    let j = std.json.decode<Job>(std.sys.Stdio.read_all_bytes(MOST_SAID)?.to_str()?) ?? fail std.Malformed { at:0 }
+    let c = scope.open_catalog(std.sys.Fs.read("${j.site}/catalog.bin")?)
+    match j.do {
+        "waypoint" | "make" => {
+            let p = from_link(j.link,j.have,j.do == "make",j.root,c)?
+            if p.why != "" || p.file == "" { say(Said { text:p.why.clone(), bad:p.why != "" })?; return }
+            let s = Said { report:p.kept.report.clone(), name:p.kept.report.name.clone(), version:p.kept.version.clone(), file:p.file.clone(), old:p.old }
+            if j.do == "make" {
+                let made = scope.load(std.compress.gzip.decompress(std.sys.Fs.read(p.file)?,MOST_SAID) ?? [],c)?
+                if j.question.trim() != "" { scope.add_question(mut made,j.author,j.question,clock()) }
+                s.file = "${j.root}/waypoint/${token()}.new"
+                s.report = scope.report_of(made)
+                std.sys.Fs.write_atomic(s.file,std.compress.gzip.compress(std.bytes.of_str(scope.save(made))))?
+            }
+            say(s)?
+        }
+        "report" => { let p = open_project(j,c)?; let r = scope.report_of(p); say(Said { name:r.name.clone(), report:r })? }
+        "tool" => { let a = sit(j,c)?; say(use_tool(mut a,c,j.name,std.json.Value.parse(j.args) ?? .Null))? }
+        "ask" => ask_model(j,c)?
+        _ => say(Said { text:"Unknown job", bad:true })?
+    }
+}
