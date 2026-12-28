@@ -14,7 +14,8 @@ posted in your Discord.
 ## For scripters
 
 - **See what's wrong.** The rules come from Halo Infinite's own scripts, so they catch what Forge doesn't tell you: a variable
-  declared in the wrong scope, an event nothing triggers, a value that's empty when it's read. Some problems have a Fix button.
+  declared in the wrong scope, an event nothing triggers, a value that's empty when it's read. Some problems have a Fix button: it
+  shows the graph before and after, with the steps to make the same change in Forge.
 - **Follow the script.** Trace what runs before and after a node. See everywhere a variable, custom event or stopwatch is
   used, in every brain. Search all of them at once.
 - **Check a map with its mode.** They share variables and events, so a project can hold several maps and modes. With only one of

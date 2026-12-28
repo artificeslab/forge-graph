@@ -6,6 +6,7 @@ pub fn step(mut a: App, c: Catalog, e: Event) {
     if e.now > 0 { a.now = e.now }
     if e.t == "size" { a.w = e.x; a.h = e.y; a.motion.calm = e.b == 1; a.stale = true; if a.host == "" { a.host = e.v.clone() }; return }
     if a.project.brains.is_empty() && !(e.t is "cmd" | "door" | "paste" | "in" | "quiet" | "fail" | "key") { return }
+    if a.compare.open() && compare_step(mut a,c,e) { return }
     // A coast ends when anything else is done.
     if e.t is "down" | "key" | "cmd" { a.motion.zoom = Drift {} }
     match e.t {
@@ -256,8 +257,8 @@ pub fn run(mut a: App, c: Catalog, k: str, v: str) {
             go_to_brain(mut a,g)
             if id != "" { go_to_node(mut a,id) }
         }
-        "fix" => { let bits = rest.split(":"); if bits.len() == 3 { fix_one(mut a,c,std.num.parse_u64(bits[0]) ?? 0,std.num.parse_u64(bits[1]) ?? 0,bits[2]) } }
-        "fix-all" => fix_kind(mut a,c,rest)
+        "fix" => { let bits = rest.split(":"); if bits.len() == 3 { ask_fix(mut a,c,std.num.parse_u64(bits[0]) ?? 0,std.num.parse_u64(bits[1]) ?? 0,bits[2]) } }
+        "fix-all" => show_fix(mut a,c,Compare { label:"Fix all: ${kind_title(rest)}", code:rest, all:true })
         // One copy of repeated logic, all of it.
         "block" => {
             let g = std.num.parse_u64(rest.split(":").get_cloned(0) ?? "") ?? 0

@@ -62,7 +62,7 @@ pub fn advance(mut d: Desk, events: [u8], file: [u8]) -> Shown {
         let at = d.app.at
         if at < d.app.project.brains.len() { dress(mut d.app.project.brains[at],d.catalog) }
         out.parts = fresh_parts(mut d.shown,parts(d.app,d.catalog))
-    } else if d.app.turned { out.parts = fresh_parts(mut d.shown,[("zoom",zoom_html(d.app)),("thread",thread_html(d.app))]) }
+    } else if d.app.turned && !d.app.compare.open() { out.parts = fresh_parts(mut d.shown,[("zoom",zoom_html(d.app)),("thread",thread_html(d.app))]) }
     d.app.stale = false
     d.app.turned = false
     let pen = paint(mut d.app)
@@ -136,6 +136,9 @@ priv fn look_again(mut a: App, kept: std.json.Value) {
 }
 
 priv fn parts(a: App, c: Catalog) -> Vec<(str, str)> {
+    if a.compare.open() {
+        return [ (name.clone(),match name { "dialog" => compare_html(a), "hint" => hint_html(a), _ => "" }) for name in ["top","tools","style","zoom","panel","inspector","thread","edit","finder","menu","welcome","hint","dialog"] ]
+    }
     [
         ("top",top_html(a)),("tools",tools_html(a)),("style",style_html(a)),("zoom",zoom_html(a)),("panel",panel_html(a)),("inspector",inspector_html(a,c)),
         ("thread",thread_html(a)),("edit",edit_html(a,c)),("finder",finder_html(a,c)),("menu",menu_html(a)),("welcome",welcome_html(a)),

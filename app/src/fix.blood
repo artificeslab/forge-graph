@@ -131,18 +131,26 @@ priv fn too_full(was: Project, now: Project) -> bool {
     false
 }
 
-/// Fix one problem, the `k`th of a brain. `code` is what it was when the button was drawn.
-priv fn fix_one(mut a: App, c: Catalog, g: u64, k: u64, code: str) {
+/// Look at the fix for the `k`th problem of a brain. `code` is what it was when the button was drawn.
+priv fn ask_fix(mut a: App, c: Catalog, g: u64, k: u64, code: str) {
     if g >= a.project.brains.len() || k >= a.project.brains[g].issues.len() || a.project.brains[g].issues[k].code != code { return }
     let x = a.project.brains[g].issues[k].clone()
     let label = fix_label(a.project,g,x)
     if label == "" { return }
+    show_fix(mut a,c,Compare { label, brain:a.project.brains[g].id.clone(), node:x.node, pin:x.pin, code:x.code })
+}
+
+/// Fix one problem, with a comment if there's something to say.
+priv fn fix_one(mut a: App, c: Catalog, g: u64, k: u64, text: str) {
+    let x = a.project.brains[g].issues[k].clone()
+    let label = fix_label(a.project,g,x)
     let before = a.project.clone()
     let was = [contents_of(b) for b in before.brains]
     let old = Set.new<str>()
     for b in before.brains { for n in b.nodes { let _ = old.insert(n.id.clone()) } }
-    if !make_fix(mut a,c,g,x) { a.project = before; say(mut a,"This one can't be fixed for you"); return }
-    if too_full(before,a.project) { a.project = before; say(mut a,"No room for the fix: a brain holds 128 nodes"); return }
+    if !make_fix(mut a,c,g,x) || too_full(before,a.project) { a.project = before; return }
+    for b in mut a.project.brains { settle(mut b) }
+    note_fix(mut a,text,before.brains)
     commit_all(mut a,was,label)
     // Look at what was made, or at the node that was changed.
     let new = Vec.new<str>()
@@ -151,9 +159,8 @@ priv fn fix_one(mut a: App, c: Catalog, g: u64, k: u64, code: str) {
     say(mut a,"$label: done. Ctrl Z takes it back.")
 }
 
-/// Fix all of a kind, in this brain or in all of them.
-priv fn fix_kind(mut a: App, c: Catalog, code: str) {
-    let was = [contents_of(b) for b in a.project.brains]
+/// Make every fix of a kind, in this brain or in all of them. How many there were.
+priv fn fix_each(mut a: App, c: Catalog, code: str) -> u64 {
     let tried = Set.new<str>()
     let count: u64 = 0
     // One change can settle others or move them along, so each is looked for anew.
@@ -175,7 +182,16 @@ priv fn fix_kind(mut a: App, c: Catalog, code: str) {
         check_project(mut a.project)
         count += 1
     }
+    count
+}
+
+/// Fix all of a kind as one step, with a comment if there's something to say.
+priv fn fix_kind(mut a: App, c: Catalog, code: str, text: str) {
+    let old = a.project.brains.clone()
+    let was = [contents_of(b) for b in old]
+    let count = fix_each(mut a,c,code)
     if count == 0 { return }
+    note_fix(mut a,text,old)
     commit_all(mut a,was,"Fix ${kind_title(code)}")
     say(mut a,"Fixed $count. Ctrl Z takes it back.")
 }
@@ -193,7 +209,7 @@ priv fn fixable(a: App, code: str) -> u64 {
 /// The button for a finding, or nothing.
 priv fn fix_button(p: Project, g: u64, k: u64) -> str {
     let label = fix_label(p,g,p.brains[g].issues[k])
-    if label == "" { "" } else { kit.button("fix:$g:$k:${p.brains[g].issues[k].code}","wrench",label,kit.Look { tip:"Fix it for me", style:"action" }) }
+    if label == "" { "" } else { kit.button("fix:$g:$k:${p.brains[g].issues[k].code}","wrench",label,kit.Look { tip:"See the change before and after", style:"action" }) }
 }
 
 /// What can be done about a finding: the button that does it, and how to do it by hand.

@@ -1,0 +1,90 @@
+namespace scope
+
+//! How a fix looks: the graph before it on the left and after it on the right, moving as one,
+//! with what's touched marked in both, and the steps under them.
+
+priv const GONE: u32 = 0xff6b6bff
+priv const MADE: u32 = 0x3ecf8eff
+priv const CHANGED: u32 = 0xf5b83dff
+
+priv fn touch_color(how: str) -> u32 { match how { "gone" => GONE, "new" => MADE, _ => CHANGED } }
+
+priv fn paint_compare(mut p: Pen, mut a: App) {
+    let x = a.compare.pairs[a.compare.shown].clone()
+    let (l,r) = panes(a)
+    let cam = a.camera()
+    draw_box(mut p,Rect { x:0.0, y:0.0, w:a.w, h:a.h },0.0,0.0,0x07090dff,0,0.0)
+    paint_side(mut p,a,x,x.before,x.ill,l,cam,"gone")
+    paint_side(mut p,a,x,x.after,x.left,r,Camera { x:cam.x-(r.x-l.x)/cam.z, y:cam.y-(r.y-l.y)/cam.z, z:cam.z },"new")
+}
+
+/// One side. `own` is what only this side has.
+priv fn paint_side(mut p: Pen, a: App, x: Pair, b: Brain, bad: Vec<u64>, area: Rect, cam: Camera, own: str) {
+    let v = View { cam, w:a.w, h:a.h, lit:[], tracing:false, far:if cam.z < std.num.min(a.far_at,0.4) { 1.0 } else { 0.0 } }
+    let s = look_at(b)
+    let marks = [ (t.key.clone(),touch_color(t.how)) for t in x.touched if t.how == "changed" || t.how == own ]
+    draw_box(mut p,area,10.0,10.0,GROUND,EDGE,1.0)
+    clip_to(mut p,area.grow(-1.0))
+    paint_lines(mut p,v,GRID.to_f64()*8.0*cam.z,fade(DOTS,(GRID.to_f64()*8.0*cam.z-10.0)/40.0))
+    for f in b.frames { paint_frame(mut p,a,v,f) }
+    for g in 0..b.groups.len() { paint_group_open(mut p,a,v,b.groups[g],s.boxes[g]) }
+    for exec in [false,true] {
+        for i in 0..b.wires.len() {
+            if !s.ends[i].drawn || (b.wires[i].ty == "exec") != exec { continue }
+            let path = curves(b,s,i)
+            let key = "w:${b.wires[i].key()}"
+            for (k,tone) in marks { if k == key { trace_path(mut p,v,path); path_stroke(mut p,fade(tone,0.5),14.0*std.num.max(cam.z,0.4),0.0,false); break } }
+            paint_wire(mut p,a,v,b,path,i)
+        }
+    }
+    let k = std.num.max(cam.z,0.5)
+    for i in 0..b.nodes.len() {
+        let n = b.nodes[i]
+        let q = v.rect(node_rect(n))
+        if !q.meets(area) { continue }
+        for (key,tone) in marks { if key == "n:${n.id}" { draw_box(mut p,q.grow(9.0*k),14.0*k,14.0*k,fade(tone,0.22),tone,2.0) } }
+        paint_node(mut p,a,v,b,i,bad.get_cloned(i) ?? 0)
+        if v.far > 0.0 { continue }
+        for (key,tone) in marks {
+            if !key.starts_with("v:${n.id}/") { continue }
+            let .Some(j) = n.pin(key[n.id.len()+3..key.len()].clone(),true) else { continue }
+            let at = value_rect(n,j) ?? Rect { x:n.x.to_f64()+4.0, y:(n.y+row_y(n.pins[j].row)).to_f64()-10.0, w:n.w.to_f64()-8.0, h:20.0 }
+            draw_box(mut p,v.rect(at).grow(2.5),5.0*k,5.0*k,fade(tone,0.18),tone,1.5)
+        }
+    }
+    // The word as well as the colour, over everything, where there's room for it.
+    if v.far > 0.0 { clip_end(mut p); return }
+    for n in b.nodes {
+        for (key,tone) in marks {
+            if key != "n:${n.id}" { continue }
+            let q = v.rect(node_rect(n)).grow(9.0*k)
+            let word = if tone == GONE { "Deleted" } else if tone == MADE { "New" } else { "Changed" }
+            let w = text_width(word,11.0,true)+14.0
+            draw_box(mut p,Rect { x:q.x, y:q.y-20.0, w, h:17.0 },5.0,5.0,tone,0,0.0)
+            draw_text(mut p,word,q.x+w/2.0,q.y-11.0,11.0,true,GROUND,1.0,0.0)
+        }
+    }
+    clip_end(mut p)
+}
+
+priv fn compare_html(a: App) -> str {
+    let x = a.compare
+    let (l,r) = panes(a)
+    let h = "<div class='panel bar compare-top'><strong>${kit.esc(x.label)}</strong><small>${kit.esc(x.pairs[x.shown].name)}</small></div>"
+    for (area,word,how) in [(l,"Before","gone"),(r,"After","new")] {
+        h.push("<b class='compare-side $how' style='left:${area.x.to_i64()+10}px;top:${area.y.to_i64()+10}px'>$word</b>")
+    }
+    h.push("<div class='panel compare-steps' style='height:${steps_room(a).to_i64()}px'><div class='line'><strong class='grow'>What changes</strong>${kit.button("compare-copy","copy","Copy steps",kit.Look { style:"quiet" })}${kit.button("close","","Cancel",kit.Look { style:"quiet", keys:"Esc" })}")
+    if a.room != "" { h.push(kit.button("compare-note","chat-circle-text","Fix and comment",kit.Look { style:"action", tip:"Leave these steps on the graph as a comment" })) }
+    h.push("${kit.button("compare-do","wrench","Fix",kit.Look { style:"primary", keys:"Enter" })}</div><div class='list'>")
+    let all: i64 = 0
+    for k in 0..x.pairs.len() {
+        let p = x.pairs[k]
+        if x.pairs.len() > 1 { h.push("<button class='row brain' data-cmd='compare-at:$k'${if k == x.shown && x.step < 0 { " aria-current='true'" } else { "" }}>${kit.icon("brain")}<span>${kit.esc(p.name)}</span></button>") }
+        for i in 0..p.edits.len() {
+            h.push("<button class='row' data-cmd='compare-step:$k:$i'${if all == x.step { " aria-current='true'" } else { "" }}><b>${i+1}</b><span>${kit.esc(p.edits[i].text)}</span></button>")
+            all += 1
+        }
+    }
+    "$h</div></div>"
+}

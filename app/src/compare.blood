@@ -1,0 +1,352 @@
+namespace scope
+
+//! Before and after: what a fix would do, shown and said, before it's done. Whoever wrote the
+//! script makes the same changes in Forge, so each is a step they can follow there.
+
+/// Something a fix touches: a node `n:`, a wire `w:` or a value `v:node/pin`.
+@derive(bind.Pack)
+pub struct Touched {
+    key: str
+    /// gone, new or changed.
+    how: str
+}
+
+/// One step, and the nodes it's about.
+@derive(bind.Pack)
+pub struct Edit { text: str, keys: Vec<str> }
+
+/// A brain on both sides of the change.
+@derive(bind.Pack)
+pub struct Pair {
+    brain: str
+    name: str
+    before: Brain
+    after: Brain
+    /// How bad each node's worst problem is, before and after.
+    ill: Vec<u64>
+    left: Vec<u64>
+    touched: Vec<Touched>
+    edits: Vec<Edit>
+}
+
+/// The fix being looked at, or no pairs.
+@derive(bind.Pack)
+pub struct Compare {
+    pairs: Vec<Pair> = []
+    shown: u64 = 0
+    /// The step picked, counted through all pairs, or -1.
+    step: i64 = -1
+    label: str = ""
+    /// The problem it fixes, or all of its kind.
+    brain: str = ""
+    node: str = ""
+    pin: str = ""
+    code: str = ""
+    all: bool = false
+    // What was on screen, for going back to.
+    home: u64 = 0
+    cameras: Vec<Camera> = []
+    fitted: Vec<bool> = []
+    tool: str = "select"
+    sel: Vec<str> = []
+}
+
+pub fn Compare.open(x: Compare) -> bool { !x.pairs.is_empty() }
+
+priv fn said_name(n: Node) -> str { "\"${n.title}\"" }
+priv fn said_type(n: Node) -> str { "\"${if n.game == "" { n.title.clone() } else { n.game.clone() }}\"" }
+priv fn said_value(q: Pin) -> str { if q.editor == "Boolean" { if is_ticked(q) { "on" } else { "off" } } else { value_text(q) } }
+
+/// What to fill in on a node that's new: " Set Identifier to boss, Scope to Global."
+priv fn filled_in(n: Node) -> str {
+    let all = [ "${pin_name(q)} to ${said_value(q)}" for q in n.pins if q.input && q.ty != "exec" && q.value != "" && q.wires == 0 ]
+    if all.is_empty() { "" } else { " Set ${std.text.join(all,", ")}." }
+}
+
+/// A node and its pin. The main execution pins have no name on the node, so none is said.
+priv fn said_end(b: Brain, node: u64, pin: u64) -> str {
+    let q = b.nodes[node].pins[pin]
+    if q.ty == "exec" && q.label == "" { said_name(b.nodes[node]) } else { "${said_name(b.nodes[node])} (${pin_name(q)})" }
+}
+
+priv fn count_wires(b: Brain) -> Map<str,u64> {
+    let out = Map.new<str,u64>()
+    for w in b.wires { if w.whole { out.insert(w.key(),(out.lookup(w.key()) ?? 0)+1) } }
+    out
+}
+
+/// The steps from one brain to the other, and all they touch.
+priv fn edits_between(was: Brain, now: Brain) -> (Vec<Edit>, Vec<Touched>) {
+    let out = Vec.new<Edit>()
+    let touched = Vec.new<Touched>()
+    let swapped = Set.new<str>()
+    for n in now.nodes {
+        if was.find(n.id).is_some() { continue }
+        out.push(Edit { text:"Add the node ${said_type(n)}.${filled_in(n)}", keys:["n:${n.id}"] })
+        touched.push(Touched { key:"n:${n.id}", how:"new" })
+    }
+    for n in now.nodes {
+        let .Some(i) = was.find(n.id) else { continue }
+        let o = was.nodes[i]
+        if o.def == n.def { continue }
+        let _ = swapped.insert(n.id.clone())
+        out.push(Edit { text:"Replace ${said_name(o)} with the node ${said_type(n)}.${filled_in(n)}", keys:["n:${n.id}"] })
+        touched.push(Touched { key:"n:${n.id}", how:"changed" })
+    }
+    for n in now.nodes {
+        let .Some(i) = was.find(n.id) else { continue }
+        let o = was.nodes[i]
+        if o.def != n.def { continue }
+        for q in n.pins {
+            if !q.input || q.wires > 0 { continue }
+            let .Some(j) = o.pin(q.id,true) else { continue }
+            let before = o.pins[j]
+            if before.value == q.value { continue }
+            let what = if q.value == "" { "clear ${pin_name(q)}" } else if before.value == "" { "set ${pin_name(q)} to ${said_value(q)}" } else { "change ${pin_name(q)} from ${said_value(before)} to ${said_value(q)}" }
+            out.push(Edit { text:"On ${said_name(o)}, $what.", keys:["n:${n.id}"] })
+            touched.push(Touched { key:"v:${n.id}/${q.id}", how:"changed" })
+            if !touched.any({ t => t.key == "n:${n.id}" }) { touched.push(Touched { key:"n:${n.id}", how:"changed" }) }
+        }
+    }
+    let (old,new) = (count_wires(was),count_wires(now))
+    let seen = Set.new<str>()
+    for w in was.wires {
+        if !w.whole || !seen.insert(w.key()) { continue }
+        let left = new.lookup(w.key()) ?? 0
+        if left >= (old.lookup(w.key()) ?? 0) { continue }
+        touched.push(Touched { key:"w:${w.key()}", how:"gone" })
+        // It goes with its node.
+        if now.find(w.source).is_none() || now.find(w.target).is_none() || swapped.contains(w.source) || swapped.contains(w.target) { continue }
+        out.push(Edit { text:"${if left > 0 { "Delete the second wire" } else { "Delete the wire" }} from ${said_end(was,w.from,w.out)} to ${said_end(was,w.to,w.into)}.", keys:["n:${w.source}","n:${w.target}"] })
+    }
+    for w in now.wires {
+        if !w.whole || (old.lookup(w.key()) ?? 0) > 0 && !swapped.contains(w.source) && !swapped.contains(w.target) { continue }
+        touched.push(Touched { key:"w:${w.key()}", how:"new" })
+        out.push(Edit { text:"Connect ${said_end(now,w.from,w.out)} to ${said_end(now,w.to,w.into)}.", keys:["n:${w.source}","n:${w.target}"] })
+    }
+    for n in was.nodes {
+        if now.find(n.id).is_some() { continue }
+        touched.push(Touched { key:"n:${n.id}", how:"gone" })
+        // Copies of one thing are one step.
+        if out.find_index({ x => x.text == "Delete ${said_name(n)}." }) is .Some(k) { out[k].keys.push("n:${n.id}") } else { out.push(Edit { text:"Delete ${said_name(n)}.", keys:["n:${n.id}"] }) }
+    }
+    for x in mut out { if x.text.starts_with("Delete \"") && x.keys.len() > 1 { x.text = "Delete ${x.keys.len()} nodes: ${x.text[7..x.text.len()]}" } }
+    (out,touched)
+}
+
+/// The brains that differ between two projects with the same brains.
+priv fn pairs_of(was: Project, now: Project) -> Vec<Pair> {
+    let out = Vec.new<Pair>()
+    for g in 0..std.num.min(was.brains.len(),now.brains.len()) {
+        let (edits,touched) = edits_between(was.brains[g],now.brains[g])
+        if edits.is_empty() { continue }
+        let x = Pair { brain:was.brains[g].id.clone(), name:brain_name(was,g), before:was.brains[g].clone(), after:now.brains[g].clone(), ill:worst(was,was.brains[g]), left:worst(now,now.brains[g]), touched, edits }
+        // Nothing hides in a folded group here.
+        for k in mut x.before.groups { k.collapsed = false }
+        for k in mut x.after.groups { k.collapsed = false }
+        out.push(move x)
+    }
+    out
+}
+
+/// The steps as text, to paste where the script's owner reads it.
+priv fn steps_text(x: Compare) -> str {
+    let out = ""
+    for p in x.pairs {
+        if out != "" { out.push("\n") }
+        out.push("${p.name}:\n")
+        for i in 0..p.edits.len() { out.push("${i+1}. ${p.edits[i].text}\n") }
+    }
+    out.trim_end().clone()
+}
+
+/// What a fix would make of the project, which stays as it is; or why it can't.
+priv fn fixed_copy(mut a: App, c: Catalog, x: Compare) -> (Vec<Pair>, str) {
+    let before = a.project.clone()
+    let why = ""
+    if x.all { if fix_each(mut a,c,x.code) == 0 { why = "There is nothing left to fix" } }
+    else if found_again(a.project,x) is .Some((g,k)) {
+        let issue = a.project.brains[g].issues[k].clone()
+        if !make_fix(mut a,c,g,issue) { why = "This one can't be fixed for you" }
+        else if too_full(before,a.project) { why = "No room for the fix: a brain holds 128 nodes" }
+        else { for b in mut a.project.brains { settle(mut b) }; check_project(mut a.project) }
+    } else { why = "This problem is gone" }
+    let after = std.mem.replace(mut a.project,before)
+    if why != "" { return ([],why) }
+    (pairs_of(a.project,after),"")
+}
+
+/// The problem a preview is of, wherever it is in the list by now.
+priv fn found_again(p: Project, x: Compare) -> Option<(u64, u64)> {
+    let .Some(g) = p.brains.find_index({ b => b.id == x.brain }) else { return .None }
+    let .Some(k) = p.brains[g].issues.find_index({ i => i.code == x.code && i.node == x.node && i.pin == x.pin }) else { return .None }
+    .Some((g,k))
+}
+
+/// Show what the Fix button would do.
+priv fn show_fix(mut a: App, c: Catalog, move x: Compare) {
+    let (pairs,why) = fixed_copy(mut a,c,x)
+    if why != "" { say(mut a,why); return }
+    // Nothing to see: only something kept behind the graph changes.
+    if pairs.is_empty() { do_fix(mut a,c,x,""); return }
+    x.pairs = pairs
+    x.home = a.at
+    x.cameras = a.cameras.clone()
+    x.fitted = a.fitted.clone()
+    x.tool = a.tool.clone()
+    x.sel = a.sel.clone()
+    a.sel.clear()
+    a.hot = ""
+    a.hot_pin = ""
+    a.trace = ""
+    a.menu = Menu {}
+    a.finder = Finder {}
+    a.edit = Editor {}
+    a.dialog = ""
+    a.tool = "hand"
+    a.stale = true
+    let here = x.pairs.find_index({ p => p.brain == a.project.brains[a.at].id }) ?? 0
+    a.compare = move x
+    show_pair(mut a,here)
+}
+
+/// Back to the graph as it was.
+priv fn close_compare(mut a: App) {
+    let x = std.mem.replace(mut a.compare,Compare {})
+    a.tool = x.tool.clone()
+    a.drag = Drag {}
+    a.motion.zoom = Drift {}
+    a.stale = true
+    if x.cameras.len() == a.project.brains.len() { a.cameras = x.cameras.clone(); a.fitted = x.fitted.clone(); a.at = x.home }
+    a.sel = [ k.clone() for k in x.sel ]
+}
+
+/// Do what was shown. If others changed the script meanwhile so that it's something else by now,
+/// that's shown first.
+priv fn accept_fix(mut a: App, c: Catalog, noted: bool) {
+    let x = a.compare.clone()
+    let (now,why) = fixed_copy(mut a,c,x)
+    if why != "" { close_compare(mut a); say(mut a,why); return }
+    let next = Compare { pairs:now }
+    if steps_text(next) != steps_text(x) {
+        close_compare(mut a)
+        show_fix(mut a,c,Compare { label:x.label, brain:x.brain, node:x.node, pin:x.pin, code:x.code, all:x.all })
+        say(mut a,"The script changed, so look again")
+        return
+    }
+    let text = if noted { "${x.label}\n\n${steps_text(x)}" } else { "" }
+    close_compare(mut a)
+    do_fix(mut a,c,x,text)
+}
+
+priv fn do_fix(mut a: App, c: Catalog, x: Compare, text: str) {
+    if x.all { fix_kind(mut a,c,x.code,text) } else if found_again(a.project,x) is .Some((g,k)) { fix_one(mut a,c,g,k,text) }
+}
+
+/// Leave the steps on the graph as a comment, on the first thing that changed.
+priv fn note_fix(mut a: App, text: str, was: Vec<Brain>) {
+    if text == "" { return }
+    for g in 0..a.project.brains.len() {
+        let (edits,_) = edits_between(was[g],a.project.brains[g])
+        if edits.is_empty() { continue }
+        let m = Comment { id:new_id(mut a,"c"), author:a.me.name.clone(), color:a.me.color.clone(), text:text.clone(), time:a.now }
+        for x in edits { for k in x.keys { let id = k[2..k.len()].clone(); if m.node == "" && a.project.brains[g].find(id).is_some() { m.node = id } } }
+        if m.node == "" { if was[g].find(edits[0].keys[0][2..edits[0].keys[0].len()].clone()) is .Some(i) { m.x = was[g].nodes[i].x; m.y = was[g].nodes[i].y } }
+        a.project.brains[g].comments.push(move m)
+        return
+    }
+}
+
+/// The two halves of the window, before first: side by side, or stacked where that's too narrow.
+priv fn panes(a: App) -> (Rect, Rect) {
+    let top = 58.0
+    let h = std.num.max(a.h-top-steps_room(a)-20.0,120.0)
+    if a.w < 760.0 { return (Rect { x:8.0, y:top, w:a.w-16.0, h:h/2.0-4.0 },Rect { x:8.0, y:top+h/2.0+4.0, w:a.w-16.0, h:h/2.0-4.0 }) }
+    let w = (a.w-24.0)/2.0
+    (Rect { x:8.0, y:top, w, h },Rect { x:16.0+w, y:top, w, h })
+}
+/// As high as the steps are, up to a third of the window.
+priv fn steps_room(a: App) -> f64 {
+    let rows: u64 = 0
+    for p in a.compare.pairs { rows += p.edits.len(); if a.compare.pairs.len() > 1 { rows += 1 } }
+    std.num.clamp(rows.to_f64()*30.0+66.0,if a.w < 760.0 { 150.0 } else { 110.0 },std.num.max(a.h*0.34,150.0))
+}
+
+/// Put some nodes in the middle of both panes.
+priv fn fit_pair(mut a: App, only: Vec<str>) {
+    let x = a.compare.pairs[a.compare.shown]
+    let all: Option<Rect> = .None
+    for b in [x.before.clone(),x.after.clone()] {
+        for n in b.nodes { if only.contains("n:${n.id}") { let r = node_rect(n); all = .Some(if all is .Some(o) { o.join(r) } else { r }) } }
+    }
+    let .Some(r) = all else { return }
+    let (v,_) = panes(a)
+    let z = std.num.clamp(std.num.min((v.w-90.0)/std.num.max(r.w,1.0),(v.h-90.0)/std.num.max(r.h,1.0)),0.05,1.0)
+    a.motion.zoom = Drift {}
+    a.cameras[a.at] = Camera { x:r.x+r.w/2.0-(v.x+v.w/2.0)/z, y:r.y+r.h/2.0-(v.y+v.h/2.0+8.0)/z, z }
+}
+
+/// Look at one brain's change, all of it. A step brings its own part closer.
+priv fn show_pair(mut a: App, k: u64) {
+    if k >= a.compare.pairs.len() { return }
+    let .Some(g) = a.project.brains.find_index({ b => b.id == a.compare.pairs[k].brain }) else { close_compare(mut a); return }
+    a.at = g
+    a.fitted[g] = true
+    a.compare.shown = k
+    a.compare.step = -1
+    let keys = Vec.new<str>()
+    for x in a.compare.pairs[k].edits { keys.append_cloned(x.keys) }
+    fit_pair(mut a,keys)
+    a.stale = true
+}
+
+priv fn show_step(mut a: App, k: u64, i: u64) {
+    if k >= a.compare.pairs.len() || i >= a.compare.pairs[k].edits.len() { return }
+    if a.compare.shown != k { show_pair(mut a,k) }
+    if !a.compare.open() { return }
+    let keys = a.compare.pairs[k].edits[i].keys.clone()
+    let before: u64 = 0
+    for p in a.compare.pairs[0..k] { before += p.edits.len() }
+    a.compare.step = (before+i).to_i64()
+    fit_pair(mut a,keys)
+    a.stale = true
+}
+
+/// Everything that can happen while the two are on screen: looking round, yes and no.
+priv fn compare_step(mut a: App, c: Catalog, e: Event) -> bool {
+    match e.t {
+        "down" => { press(mut a,Event { t:"down", x:e.x, y:e.y }); true }
+        "move" => { if a.drag.kind != "" { moved(mut a,e) }; true }
+        "up" => { a.drag = Drag {}; true }
+        "wheel" => {
+            // The right one is the left one's camera, moved over.
+            let (l,r) = panes(a)
+            let w = e.clone()
+            if r.has(e.x,e.y) { w.x -= r.x-l.x; w.y -= r.y-l.y }
+            wheel(mut a,w)
+            true
+        }
+        "key" => {
+            match e.k { "Escape" => close_compare(mut a), "Enter" => accept_fix(mut a,c,false), "1" => { let k = a.compare.shown; show_pair(mut a,k) }, _ => {} }
+            true
+        }
+        "cmd" => {
+            let word = e.k.split(":").get_cloned(0) ?? ""
+            let bits = tail(e.k).split(":")
+            let first = std.num.parse_u64(bits.get_cloned(0) ?? "") ?? 0
+            match word {
+                "compare-do" => accept_fix(mut a,c,false)
+                "compare-note" => accept_fix(mut a,c,true)
+                "compare-copy" => { let text = steps_text(a.compare); ask(mut a,"copy","\"text\":${std.json.encode(text)}"); say(mut a,"Copied") }
+                "compare-at" => show_pair(mut a,first)
+                "compare-step" => show_step(mut a,first,std.num.parse_u64(bits.get_cloned(1) ?? "") ?? 0)
+                "close" => close_compare(mut a)
+                _ => {}
+            }
+            true
+        }
+        "leave" | "keyup" | "paste" | "carry" | "grip" | "in" => true
+        "cancel" => { a.drag = Drag {}; true }
+        _ => false
+    }
+}

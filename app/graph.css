@@ -99,3 +99,16 @@ canvas {display:block;width:100vw;height:100vh}
 #style:not(:empty)~#hint .toast {bottom:122px}
 
 .lone {padding:8px 12px;font-size:12px;color:var(--soft)}
+
+.compare-top {left:50%;top:10px;translate:-50% 0;padding:9px 16px;gap:10px;max-width:92vw;white-space:nowrap}
+.compare-top strong,.compare-top small {overflow:hidden;text-overflow:ellipsis}
+.compare-side {position:fixed;padding:4px 10px;border-radius:6px;font-size:12px;pointer-events:none;color:#0b0e14;background:var(--good)}
+.compare-side.gone {background:#ff6b6b}
+.compare-steps {left:8px;right:8px;bottom:8px;display:flex;flex-direction:column;padding:10px 12px}
+.compare-steps .line {flex-wrap:wrap}
+.compare-steps .list {flex:1;margin-top:6px}
+.compare-steps .row {min-height:28px;padding:4px 10px}
+.compare-steps .row span {white-space:normal;-webkit-user-select:text;user-select:text}
+.compare-steps .row b {min-width:18px;text-align:right}
+.compare-steps .brain {font-weight:600;color:#fff}
+.compare-steps .brain span {flex:1}

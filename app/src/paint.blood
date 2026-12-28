@@ -60,6 +60,11 @@ pub fn View.sees(v: View, r: Rect) -> bool { r.right() > -40.0 && r.x < v.w+40.0
 pub fn paint(mut a: App) -> Pen {
     let p = Pen {}
     if a.project.brains.is_empty() { return p }
+    if a.compare.open() {
+        a.motion.lapse = 0.0
+        paint_compare(mut p,mut a)
+        return p
+    }
     let b = a.project.brains[a.at].clone()
     let gliding = a.drag.kind != "move" && glide(mut a.motion)
     if gliding { shift(mut b,a.motion.keys,a.motion.gx.to_i64(),a.motion.gy.to_i64()) }

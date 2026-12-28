@@ -10,6 +10,10 @@ priv fn fixed(text: str, code: str) -> App needs { std.sys.Fs, std.sys.Env } fai
     let .Some(k) = a.project.brains[0].issues.find_index({ x => x.code == code }) else { fail std.Malformed { at:0 } }
     assert fix_button(a.project,0,k) != ""
     run(mut a,c,"fix:0:$k:$code","")
+    // It's shown and said first, and nothing has changed yet.
+    assert a.compare.open() && a.undo.is_empty() && a.compare.pairs.all({ x => !x.edits.is_empty() && !x.touched.is_empty() })
+    step(mut a,c,Event { t:"cmd", k:"compare-do" })
+    assert !a.compare.open()
     assert "$code ${a.undo.len()} ${[ "${x.code} ${x.node}" for x in a.project.brains[0].issues if x.code == code ]}" == "$code 1 []"
     let after = save(a.project)
     run(mut a,c,"undo","")
@@ -82,7 +86,32 @@ test "all of a kind are fixed as one step" {
     provide { std.sys.Host } { open_project(mut a,project_of([copies("a# add operand_a=1 operand_b=1",6)])?) }
     assert side_issues(a).contains("Fix all 6")
     run(mut a,c,"fix-all:result-unused","")
+    // Six copies of one step are one step.
+    assert steps_text(a.compare).ends_with("1. Delete 6 nodes: \"Add\".") && a.project.brains[0].nodes.len() == 6
+    step(mut a,c,Event { t:"key", k:"Escape" })
+    assert !a.compare.open() && a.project.brains[0].nodes.len() == 6
+    run(mut a,c,"fix-all:result-unused","")
+    step(mut a,c,Event { t:"cmd", k:"compare-do" })
     assert a.project.brains[0].nodes.is_empty() && a.undo.len() == 1
     run(mut a,c,"undo","")
     assert a.project.brains[0].nodes.len() == 6
+}
+
+test "a fix is said in steps, and can be left as a comment" {
+    let c = provide { std.sys.Host } { open_catalog(build_catalog()?) }
+    let a = App.fresh(1)
+    provide { std.sys.Host } { open_project(mut a,project_of(["d declare-object-variable identifier=boss scope=Global\ne on-round-start\nf for-each-object\ng get-object-list-variable identifier=boss scope=Global\ne.exec_out > f.exec_in\ng.value > f.objects"])?) }
+    a.cameras[0] = Camera { x:5.0, y:6.0, z:0.7 }
+    let .Some(k) = a.project.brains[0].issues.find_index({ x => x.code == "variable-type-mismatch" }) else { fail std.Malformed { at:0 } }
+    run(mut a,c,"fix:0:$k:variable-type-mismatch","")
+    let said = steps_text(a.compare)
+    assert said.contains("1. Replace \"Declare Object boss\" with the node \"Declare Object List Variable\". Set Identifier to boss, Scope to Global.")
+    assert paint(mut a).ops.len() > 100 && compare_html(a).contains("Before") && compare_html(a).contains("Declare Object List Variable")
+    // The middle button and the graph's own keys do nothing to the graph here.
+    step(mut a,c,Event { t:"key", k:"Delete" })
+    step(mut a,c,Event { t:"cmd", k:"compare-note" })
+    assert a.undo.len() == 1 && a.project.brains[0].comments.len() == 1 && a.project.brains[0].comments[0].text.contains(said) && a.project.brains[0].comments[0].node == "d"
+    assert a.cameras[0].x == 5.0 && a.cameras[0].z == 0.7 && a.tool == "select"
+    undo(mut a,c)
+    assert a.project.brains[0].comments.is_empty() && a.project.brains[0].nodes[0].def == "declare-object-variable"
 }

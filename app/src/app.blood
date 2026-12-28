@@ -195,11 +195,13 @@ pub struct App {
     adding: bool = false
     /// The map and the mode that just came from one file.
     came: Vec<str> = []
+    /// A fix being looked at before it's made.
+    compare: Compare
     acts: Vec<str> = []
 }
 
 pub fn App.fresh(seed: u64) -> App {
-    let a = App { project:Project {}, drag:Drag {}, motion:Motion { zoom:Drift {} }, brush:Brush {}, side:Side {}, menu:Menu {}, finder:Finder {}, edit:Editor {}, me:Peer { id:"" }, seed }
+    let a = App { project:Project {}, drag:Drag {}, motion:Motion { zoom:Drift {} }, brush:Brush {}, side:Side {}, menu:Menu {}, finder:Finder {}, edit:Editor {}, compare:Compare {}, me:Peer { id:"" }, seed }
     a.me = Peer { id:new_id(mut a,"p"), name:"", color:INKS[(seed%6)].clone() }
     a
 }
@@ -270,6 +272,7 @@ pub fn open_project(mut a: App, move p: Project) {
     a.edit = Editor {}
     a.dialog = ""
     a.adding = false
+    if a.compare.open() { a.tool = a.compare.tool.clone(); a.compare = Compare {} }
     a.trace = ""
     a.find = ""
     a.busy = ""

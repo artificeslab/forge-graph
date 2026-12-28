@@ -24,11 +24,24 @@ priv fn name_it(mut n: Node, name: str, reach: str) {
     for q in mut n.pins { if q.input && q.ty == "identifier" { q.value = name.clone() } else if q.ty == "scope" && reach != "" { q.value = reach.clone() } }
 }
 
+/// The nearest height at which a new node covers no other.
+priv fn free_row(b: Brain, n: Node, y: i64) -> i64 {
+    let size = n.clone()
+    measure(mut size)
+    for i in 0..60 {
+        let by = (i.to_i64()+1)/2*GRID*2
+        size.y = if i % 2 == 0 { y+by } else { y-by }
+        let r = node_rect(size).grow(10.0)
+        if !b.nodes.any({ o => node_rect(o).meets(r) }) { return size.y }
+    }
+    y
+}
+
 /// A new node of a type, and its number.
 priv fn add_here(mut a: App, c: Catalog, g: u64, def: str, x: i64, y: i64) -> u64 {
     let n = blank(c,new_id(mut a,"n"),def)
     n.x = snap(x)
-    n.y = snap(y)
+    n.y = free_row(a.project.brains[g],n,snap(y))
     a.project.brains[g].nodes.push(move n)
     a.project.brains[g].nodes.len()-1
 }
