@@ -30,7 +30,7 @@ priv fn on_project(hall: std.sync.Shared<std.sync.Mutex<Hall>>, conf: Conf, room
     let now = clock()
     let peers: Option<Vec<scope.Peer>> = std.sync.Shared.with_mutex(hall,{ mut h => if find_room(mut h,room,now) is .Some(at) { Option<Vec<scope.Peer>>.Some([p.peer.clone() for p in h.rooms[at].here if !p.peer.model]) } else { Option<Vec<scope.Peer>>.None } })
     let .Some(who) = peers else { return ("There is no such project",true) }
-    let s = done(Job { do:"tool", root:conf.root.clone(), site:conf.site.clone(), room:room.clone(), name:name.clone(), args:args.clone(), peers:who })
+    let s = done(Job { do:"tool", root:conf.root.clone(), site:conf.site.clone(), run:conf.run.clone(), room:room.clone(), name:name.clone(), args:args.clone(), peers:who })
     take_said(hall,room,s)
     (s.text.clone(),s.bad)
 }
@@ -59,7 +59,7 @@ priv fn mcp(hall: std.sync.Shared<std.sync.Mutex<Hall>>, conf: Conf, base: str, 
         "initialize" => {
             let version = read(params,"protocolVersion")
             let guide = if room == "" { "Projects are Halo Infinite Forge scripts that people look at together in a browser. new_project makes one from a Waypoint link; give the person its link. The other tools take the project.\n\n${scope.agent_guide()}" } else { scope.agent_guide() }
-            answer(id,"{\"protocolVersion\":${std.json.encode(if version == "" { "2025-06-18" } else { version })},\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"forge-graph\",\"version\":\"0.1\"},\"instructions\":${std.json.encode(guide)}}")
+            answer(id,"{\"protocolVersion\":${std.json.encode(if version == "" { "2025-06-18" } else { version })},\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"forge-graph\",\"version\":\"0.2\"},\"instructions\":${std.json.encode(guide)}}")
         }
         "ping" => answer(id,"{}")
         "tools/list" => answer(id,"{\"tools\":${if room == "" { all_tools() } else { scope.agent_tools() }}}")

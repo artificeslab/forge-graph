@@ -7,6 +7,8 @@ namespace server
 pub struct Conf {
     root: str
     site: str
+    /// This program, to run again for a job.
+    run: str = ""
     /// The public address, when it isn't the one people's browsers ask for.
     url: str = ""
     /// Asked of bots, when set.
@@ -104,7 +106,7 @@ pub struct Made { id: str = "", url: str = "", report: scope.Report = scope.Repo
 
 /// A new project from a Waypoint link, or a post with one in it.
 priv fn new_project(hall: std.sync.Shared<std.sync.Mutex<Hall>>, conf: Conf, base: str, link: str, question: str, by: str) -> Made needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random } {
-    let s = done(Job { do:"make", root:conf.root.clone(), site:conf.site.clone(), link:link.clone(), question:question.clone(), author:by.clone() })
+    let s = done(Job { do:"make", root:conf.root.clone(), site:conf.site.clone(), run:conf.run.clone(), link:link.clone(), question:question.clone(), author:by.clone() })
     if s.bad || s.file == "" { return Made { why:s.text.clone() } }
     let doc: Option<Vec<u8>> = try std.sys.Fs.read(s.file)
     if s.file.ends_with(".new") { let _ = try std.sys.Fs.remove(s.file) }
@@ -144,7 +146,7 @@ priv fn slow(hall: std.sync.Shared<std.sync.Mutex<Hall>>, conf: Conf, meta: http
         10 => {
             let req = std.json.Value.parse(text) ?? .Null
             if read(req,"op") == "ask" { return plain(ask(hall,conf,read(req,"room"),read(req,"comment"))) }
-            let s = done(Job { do:"waypoint", root:conf.root.clone(), site:conf.site.clone(), link:read(req,"link"), have:read(req,"have") })
+            let s = done(Job { do:"waypoint", root:conf.root.clone(), site:conf.site.clone(), run:conf.run.clone(), link:read(req,"link"), have:read(req,"have") })
             if s.bad { return plain(error(s.text)) }
             if s.file == "" { return json(200,"{}") }
             let data: Option<Vec<u8>> = try std.sys.Fs.read(s.file)
@@ -163,7 +165,7 @@ priv fn slow(hall: std.sync.Shared<std.sync.Mutex<Hall>>, conf: Conf, meta: http
             let now = clock()
             let people: Option<(Vec<scope.Person>, u64, str)> = std.sync.Shared.with_mutex(hall,{ mut h => if find_room(mut h,room,now) is .Some(at) { Option<(Vec<scope.Person>, u64, str)>.Some((people_of(h.rooms[at]),h.rooms[at].here.len(),h.rooms[at].about.link.clone())) } else { Option<(Vec<scope.Person>, u64, str)>.None } })
             let .Some((who,here,link)) = people else { return json(404,error("There is no such project")) }
-            let s = done(Job { do:"report", root:conf.root.clone(), site:conf.site.clone(), room:room.clone() })
+            let s = done(Job { do:"report", root:conf.root.clone(), site:conf.site.clone(), run:conf.run.clone(), room:room.clone() })
             if s.bad { return json(500,error(s.text)) }
             let url = "${base}p/$room"
             let r = placed(s.report,url)
@@ -194,7 +196,7 @@ priv fn ask(hall: std.sync.Shared<std.sync.Mutex<Hall>>, conf: Conf, room: str, 
         ""
     })
     if why != "" { return error(why) }
-    let job = Job { do:"ask", root:conf.root.clone(), site:conf.site.clone(), room:room.clone(), question:comment.clone() }
+    let job = Job { do:"ask", root:conf.root.clone(), site:conf.site.clone(), run:conf.run.clone(), room:room.clone(), question:comment.clone() }
     have_done(job,{ s => take_said(hall,room,s) })
     "{}"
 }

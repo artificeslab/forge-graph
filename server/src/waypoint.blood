@@ -11,7 +11,9 @@ priv const BLOBS: str = "https://blobs-infiniteugc.svc.halowaypoint.com/ugcstora
 
 priv fn fetching(url: str, more: Vec<str>) -> std.sys.Command {
     let words: Vec<str> = ["curl","-q","--globoff","--fail","--silent","--proto","=https",
-        "--compressed","--max-time","24","--max-filesize","33554432","--user-agent","Mozilla/5.0 (halo-node-graph)"]
+        "--max-time","24","--max-filesize","33554432","--user-agent","Mozilla/5.0 (forge-graph)"]
+    // The curl that comes with Windows can't always unpack.
+    if !(std.os.target() is .Windows) { words.push("--compressed") }
     words.append_cloned(more)
     words.push("--")
     words.push(url.clone())

@@ -5,14 +5,33 @@ account.
 
 ## Host it
 
-**Docker**
+**Windows** 10 or 11, or Windows Server 2019 and later
+
+1. Unpack `forge-graph-windows.zip` into a folder, such as `C:\forge-graph`. Don't run it from inside the zip.
+2. Double-click `forge-graph.exe`. If Windows says it protected your PC, choose **More info**, then **Run anyway**: the program
+   isn't signed.
+3. If the firewall asks, allow it. Then open `http://localhost:8080`.
+
+A window stays open while it runs. Closing the window stops the server. To start it when you sign in, press `Win`+`R`, enter
+`shell:startup`, and put a shortcut to `forge-graph.exe` in the folder that opens.
+
+For your own domain with https, get [Caddy](https://caddyserver.com/download) for Windows, point the domain at your PC, open
+ports 80 and 443, and run:
+
+```bat
+caddy reverse-proxy --from graph.example.com --to localhost:8080
+```
+
+**Docker**, on any system. On Windows, that's Docker Desktop
 
 ```bash
 docker compose up -d                                             # http://localhost:8080
 DOMAIN=graph.example.com docker compose --profile https up -d    # https, with its certificate
 ```
 
-**Without Docker**, on any Linux with `curl`
+It needs a processor with AVX2, which most made since 2015 have. A rented server may need it turned on.
+
+**Linux** without Docker, with `curl` installed
 
 ```bash
 ./forge-graph                 # http://localhost:8080
@@ -22,7 +41,9 @@ PORT=9000 ./forge-graph
 `forge-graph.service` keeps it running with systemd. Behind your own nginx or Caddy, pass it `Host` and
 `X-Forwarded-Proto`, or set `URL`.
 
-Settings are environment variables, or lines in a file called `.env` beside `compose.yaml`:
+Without Docker, settings are lines in `settings.txt`, which the program makes beside itself the first time it starts. Environment
+variables work too. With Docker, they are lines in
+a file called `.env` beside `compose.yaml`.
 
 | Setting | Is | Usual |
 | --- | --- | --- |
@@ -37,7 +58,8 @@ Settings are environment variables, or lines in a file called `.env` beside `com
 
 A project's link is its only key: whoever has it can read and change the project. Links can't be guessed.
 
-**Update:** put the new files over the old ones and start it again. Open pages ask to refresh.
+**Update:** stop it, put the new files over the old ones and start it again. Your projects and settings stay. Open pages ask to
+refresh.
 
 **Pictures:** the game's icons and sounds aren't included. Put your own `icons` and `sounds` folders in `site`
 to show them; without them there are dots.
@@ -49,6 +71,8 @@ Two ways, and both can be used at once.
 **It answers in the page.** Give the server any model with an OpenAI-style chat API (OpenAI, OpenRouter,
 Ollama, LM Studio, vLLM…). **Ask** then gets an **Ask** button: the model looks through the graph with the
 tools below and answers in a comment, and it can fix the graph if it's asked to. Everyone can undo that.
+
+On Windows, put the same names in `settings.txt`, one a line.
 
 ```bash
 LLM_URL=http://localhost:11434/v1 LLM_MODEL=qwen3:32b ./forge-graph

@@ -22,9 +22,9 @@ priv fn message(role: str, text: str) -> str { "{\"role\":\"$role\",\"content\":
 /// One turn: the model's message, or why there is none. The key goes in on curl's input, where
 /// a list of the machine's programs doesn't show it.
 priv fn chat(root: str, messages: Vec<str>) -> std.Result<std.json.Value, str> needs { std.sys.Host } {
-    let url = std.sys.Env.var("LLM_URL") ?? ""
-    let key = std.sys.Env.var("LLM_KEY") ?? ""
-    let model = std.sys.Env.var("LLM_MODEL") ?? ""
+    let url = setting("LLM_URL","")
+    let key = setting("LLM_KEY","")
+    let model = setting("LLM_MODEL","")
     let path = "$root/waypoint/${token()}.file"
     defer { std.sys.Fs.remove(path) ?? () }
     let wrote: Option<()> = try std.sys.Fs.write(path,std.bytes.of_str("{\"model\":${std.json.encode(model)},\"messages\":[${std.text.join(messages,",")}],\"tools\":${functions()}}"))

@@ -26,29 +26,33 @@ It can't put a script back into Halo. When you've found the fix, make it in Forg
 
 ## Host it
 
-You need a Linux machine, or Docker. The program is 3 MB, has no database, and uses about 5 MB of memory. A project takes
-about 20 KB of disk.
+It runs on Windows, Linux or Docker. The program is 3 MB, has no database, and uses about 5 MB of memory. A project takes about
+20 KB of disk. Download it from the [latest release](../../releases/latest).
 
-1. Download the package for your machine from the [latest release](../../releases/latest): `x86_64` for most servers, `aarch64` for ARM.
-2. Unpack it and start it:
+**Windows**
 
-   ```bash
-   tar xzf forge-graph-x86_64.tar.gz
-   cd forge-graph
-   docker compose up -d
-   ```
-
+1. Get `forge-graph-windows.zip` and unpack it into a folder.
+2. Double-click `forge-graph.exe`. If Windows says it protected your PC, choose **More info**, then **Run anyway**.
 3. Open `http://localhost:8080`.
 
-Without Docker, run `./forge-graph` in place of the last command. It needs `curl` installed.
+**Linux**, with `x86_64` for most machines or `aarch64` for ARM
 
-To put it on your own domain, with https set up for you:
+```bash
+tar xzf forge-graph-x86_64.tar.gz
+cd forge-graph
+./forge-graph
+```
+
+**Docker**, from the folder you unpacked the Linux download into. This one also sets up https for your domain:
 
 ```bash
 DOMAIN=graph.example.com docker compose --profile https up -d
 ```
 
-The [hosting guide](host/README.md) has the settings, updates and backups.
+Without a domain, `docker compose up -d` is enough.
+
+The [hosting guide](host/README.md) has the settings, your own domain on Windows, updates and
+backups.
 
 A project's link is its only key. Anyone who has it can read and change the project, so share it as you would a password.
 

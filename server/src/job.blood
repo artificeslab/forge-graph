@@ -10,6 +10,8 @@ pub struct Job {
     do: str
     root: str
     site: str
+    /// The program that does it.
+    run: str = ""
     room: str = ""
     link: str = ""
     have: str = ""
@@ -45,7 +47,7 @@ priv const MOST_SAID: u64 = 67108864
 
 /// Have a copy of this program do a job, giving each line it says to `on`.
 priv fn have_done(job: Job, on: (Said) -> ()) needs { std.sys.Process, std.sys.Clock } {
-    let cmd = std.sys.argv_command(["/proc/self/exe","job"])
+    let cmd = std.sys.argv_command([job.run.clone(),"job"])
     cmd.stdout = std.sys.Stream.Capture
     let started: Option<std.sys.PipeChild> = try std.sys.spawn_stdin(cmd)
     let .Some(child) = started else { return }
