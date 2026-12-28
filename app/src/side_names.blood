@@ -66,6 +66,7 @@ priv fn name_row(a: App, n: Name) -> str {
     let end = ""
     if a.edit.kind == "start" && a.edit.key == s { end.push(kit.row_field("edit",a.edit.text,"")) }
     else if n.start != "" { end.push(kit.chip("start:$s","",n.start,"Starts as ${n.start}")) }
+    if !event && !watch { end.push("<small>${kit.esc(type_title(n.ty))}</small>") }
     if !event && !watch { end.push(kit.chip("list-menu:name:$s",place_glyph(n.place),"",if n.place == "Object" { "One for each object" } else if n.place == "Global" { "Global" } else { "Local to one brain" })) }
     end.push("<b class='count' title='${n.writes} ${if event { "triggers" } else if watch { "changes" } else { "writes" }}, ${n.reads} ${if event { "listeners" } else { "reads" }}'>${n.uses.len()}</b>")
     let h = kit.row("fold:name/$s",n.name,kit.Row {

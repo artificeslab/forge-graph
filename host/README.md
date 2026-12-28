@@ -15,13 +15,6 @@ account.
 A window stays open while it runs. Closing the window stops the server. To start it when you sign in, press `Win`+`R`, enter
 `shell:startup`, and put a shortcut to `forge-graph.exe` in the folder that opens.
 
-For your own domain with https, get [Caddy](https://caddyserver.com/download) for Windows, point the domain at your PC, open
-ports 80 and 443, and run:
-
-```bat
-caddy reverse-proxy --from graph.example.com --to localhost:8080
-```
-
 **Docker**, on any system. On Windows, that's Docker Desktop
 
 ```bash
@@ -41,6 +34,26 @@ PORT=9000 ./forge-graph
 `forge-graph.service` keeps it running with systemd. Behind your own nginx or Caddy, pass it `Host` and
 `X-Forwarded-Proto`, or set `URL`.
 
+## Let people in
+
+At first, only your own computer can open it. To share a project, choose **Share**, then **Get a public link**. You don't need an
+account, a domain or open ports. It uses Cloudflare's free quick tunnels: the first time, it downloads their program, about 50 MB,
+and keeps it in the `data` folder. Only the computer that runs the server has the button.
+
+The link works until you stop the server, and the next one is different, so links you posted before stop working. Cloudflare
+promises nothing about how long a free one stays up. Put `PUBLIC_LINK=on` in the settings to open one each time it starts.
+
+For links that keep working, use your own domain. **On Windows**, get [Caddy](https://caddyserver.com/download) for Windows, point the domain at your PC, open
+ports 80 and 443, and run:
+
+```bat
+caddy reverse-proxy --from graph.example.com --to localhost:8080
+```
+
+With Docker, the `https` profile above does it for you.
+
+## Settings
+
 Without Docker, settings are lines in `settings.txt`, which the program makes beside itself the first time it starts. Environment
 variables work too. With Docker, they are lines in
 a file called `.env` beside `compose.yaml`.
@@ -50,6 +63,7 @@ a file called `.env` beside `compose.yaml`.
 | `PORT` | Where it listens | `8080` |
 | `HOST` | The one address it listens on, like `127.0.0.1` behind a proxy | all of them |
 | `DATA` | The folder projects are kept in. Copy it to back up | `data` beside the program |
+| `PUBLIC_LINK` | `on` makes a public link each time it starts | off |
 | `URL` | Its public address, when links come out wrong | what the browser asked for |
 | `BOT_KEY` | A secret bots must send. Set it if the server is public | none |
 | `MAX_MB` | The most all projects may take | `2048` |
@@ -79,16 +93,19 @@ LLM_URL=http://localhost:11434/v1 LLM_MODEL=qwen3:32b ./forge-graph
 LLM_URL=https://openrouter.ai/api/v1 LLM_MODEL=… LLM_KEY=… ./forge-graph
 ```
 
-**Yours joins over MCP.** The address is the server's, with `/mcp`:
+**Yours joins from outside.** In the page, **Ask** has a line to paste to your AI. That line has all it needs, so anything that
+can run a command works, with a local model too. It reads the script, comments and makes fixes while you watch.
 
-- `/mcp/<project>` is one project. **Ask › Connect** in the page gives the line for Claude Code.
-- `/mcp` is all of them, for a bot's model. It also has `new_project`, which takes a Waypoint link.
-
-With `BOT_KEY` set, `/mcp` needs the header `Authorization: Bearer <key>`. One project's address doesn't.
+- **Pi**, and other agents without MCP: paste the line, or send it as the prompt in RPC mode. To have the agent know Forge scripts
+  before you ask, copy the folders in `skills`, beside the program, to `~/.agents/skills`.
+- **Claude Code**, and others with MCP: use the second line. `/mcp/<project>` is one project, and `/mcp` is all of them, for a
+  bot's model. `/mcp` also has `new_project`, which takes a Waypoint link. With `BOT_KEY` set, `/mcp` needs the header
+  `Authorization: Bearer <key>`. One project's address doesn't.
 
 ## Your bot
 
-Send the text of a post. If there's a Waypoint link in it, a project is made and the answer says what's wrong.
+Send the text of a post. If there's a Waypoint link in it, a project is made and the answer says what's wrong. When a post links a
+map and its mode, both go in one project and are checked together.
 
 ```bash
 curl https://graph.example.com/api/projects \
@@ -129,6 +146,7 @@ client.on('messageCreate', async m => {
 | --- | --- |
 | `POST /api/projects` | A new project, as above |
 | `GET /api/projects/<id>` | The same for one as it is now, with who has been in it (`people`) and how many are there (`here`) |
+| `GET /p/<id>/ai` | A page that tells any AI how to work on the project. It needs no key |
 | `POST /api/projects/<id>/tools/<tool>` | What a tool says: `{"text": "…"}`. Send its arguments as JSON |
 | `GET /api/tools` | The tools, as `tools` for an OpenAI-style chat API: hand them to your bot's model and pass its calls to the address above |
 | `GET /version` | That it's running |

@@ -182,6 +182,13 @@ pub struct App {
     unsaved: bool = true
     /// The Waypoint link this came from.
     source: str = ""
+    /// The server's address for people elsewhere, what it's doing about one, and whether this is
+    /// the computer it runs on, which may ask for one.
+    door: str = ""
+    door_state: str = ""
+    own: bool = false
+    /// The next file opened goes in this project beside what's there.
+    adding: bool = false
     acts: Vec<str> = []
 }
 
@@ -256,6 +263,7 @@ pub fn open_project(mut a: App, move p: Project) {
     a.finder = Finder {}
     a.edit = Editor {}
     a.dialog = ""
+    a.adding = false
     a.trace = ""
     a.find = ""
     a.busy = ""
@@ -332,6 +340,7 @@ priv fn commit_drag(mut a: App, label: str) {
 
 priv fn replay(mut a: App, changes: Vec<Change>, brain: str, c: Catalog) {
     make_changes(mut a.project,changes,c)
+    seat_brains(mut a)
     a.unsaved = true
     if a.room != "" { a.outbox.append_cloned(changes) }
     if a.project.brains.find_index({ b => b.id == brain }) is .Some(i) { if i != a.at { go_to_brain(mut a,i) } }

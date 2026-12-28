@@ -56,7 +56,7 @@ pub fn row_field(key: str, value: str, glyph: str) -> str {
 /// The head of a group of rows, which folds it.
 pub fn head(key: str, name: str, r: Row) -> str {
     let mark = if r.glyph == "" { "" } else { "<i style='color:${esc(r.tone)}'>${icon(r.glyph)}</i>" }
-    "<button type='button' class='group' data-cmd='${esc(key)}' title='${esc(r.tip)}' aria-expanded='${r.caret == "open"}'>${icon("caret-right")}$mark<span>${esc(name)}</span><b>${esc(r.count)}</b></button>"
+    "<button type='button' class='group' data-cmd='${esc(key)}' title='${esc(r.tip)}' aria-expanded='${r.caret == "open"}'${also("menu",r.menu)}>${icon("caret-right")}$mark<span>${esc(name)}</span><b>${esc(r.count)}</b></button>"
 }
 
 /// A count that means something: error, warning, or quiet.

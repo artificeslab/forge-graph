@@ -22,6 +22,8 @@ pub struct Name {
     /// Its id in the project's own list, when it has one.
     pub listed: str = ""
     pub declared: bool = false
+    /// A map or mode that isn't here can use it too.
+    pub wide: bool = false
     /// A stopwatch that some node sets going.
     pub runs: bool = false
     /// Sets or triggers, then gets or listeners.
@@ -71,6 +73,9 @@ pub fn names_of(p: Project, kind: str) -> Vec<Name> {
         }
     }
     for n in mut out { n.uses.sort_by({ x, y => std.Ord.cmp((role_order(x.role),x.brain,x.node),(role_order(y.role),y.brain,y.node)) }) }
+    let files = files_of(p)
+    let lone = files.len() == 1 && missing(files,files[0].kind) != ""
+    for n in mut out { n.wide = lone && n.place != "Local" }
     if watch {
         for n in mut out { n.uses.sort_by({ x, y => std.Ord.cmp((role_order(x.role),if x.role == "reach" { 1u64 } else { 0u64 },reach_at(p,x)),(role_order(y.role),if y.role == "reach" { 1u64 } else { 0u64 },reach_at(p,y))) }) }
         return out
@@ -119,6 +124,13 @@ priv fn find_clashes(mut all: Vec<Name>) {
 
 /// What stands out about it, which is what a bug hunt looks for first.
 pub fn Name.state(n: Name) -> str {
+    let s = n.known()
+    if !n.wide { return s }
+    match s { "Never read" => "Not read here", "Unused" => if n.uses.is_empty() { s } else { "Not used here" }, "Nothing listens" => "Nothing listens here", "Never triggered" => "Not triggered here", "Never created" => "Not created here", "Never started" => "Not started here", _ => s }
+}
+
+/// The same, from what's here alone.
+priv fn Name.known(n: Name) -> str {
     if n.clash_kind != "" { return n.clash_kind.clone() }
     if n.uses.is_empty() { return "Unused" }
     if n.ty == "event" { return if n.reads == 0 { "Nothing listens" } else if n.writes == 0 { "Never triggered" } else { "In use" } }

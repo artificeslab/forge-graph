@@ -1,0 +1,60 @@
+namespace scope
+
+//! Projects of more than one map or mode, and a map or mode that's there alone.
+
+priv const EMPTY_MAP: str = "d declare-object-variable identifier=boss scope=Global\nu declare-number-variable identifier=kills scope=Global\ne on-round-start\nl object-list\na add-object-to-list\ng get-object-variable identifier=boss scope=Global\ns set-object-list-variable identifier=all scope=Global\ne.exec_out > s.exec_in\ng.value > a.object\nl.object_list > a.object_list\na.new_object_list > s.value\nx declare-object-list-variable identifier=all scope=Global"
+priv const FULL_MODE: str = "d declare-object-variable identifier=boss scope=Global\ne on-player-killed\ns set-object-variable identifier=boss scope=Global\ne.exec_out > s.exec_in\ne.killed_player > s.value\nk declare-number-variable identifier=kills scope=Global initial_value=0\nn increment-number-variable identifier=kills scope=Global increment=1\ns.exec_out > n.exec_in\ng get-number-variable identifier=kills scope=Global\np print-number-to-killfeed\nn.exec_out > p.exec_in\ng.value > p.number\nx declare-object-list-variable identifier=all scope=Global\ny get-object-list-variable identifier=all scope=Global\nc get-list-size\ny.value > c.object_list"
+
+priv fn as_kind(text: str, kind: str) -> Project needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    let p = project_of([text.clone()])?
+    p.name = if kind == "mode" { "The mode" } else { "The map" }
+    for b in mut p.brains { b.kind = kind.clone() }
+    check_project(mut p)
+    p
+}
+priv fn codes(p: Project, g: u64) -> str { std.text.join([ "${x.level} ${x.code} ${x.node}" for x in p.brains[g].issues ],"\n") }
+
+test "a map alone says what its mode may do, and never calls that wrong" {
+    let p = provide { std.sys.Host } { as_kind(EMPTY_MAP,"script")? }
+    let said = codes(p,0)
+    assert !said.contains("error") && !said.contains("warning") && !said.contains("variable-unused")
+    assert said.contains("info variable-elsewhere u") && said.contains("info variable-set-elsewhere d")
+    for x in p.brains[0].issues { if x.code == "variable-elsewhere" { assert fix_label(p,0,x) == "" } }
+}
+
+test "the sidebar says only what's known of a map alone" {
+    let p = provide { std.sys.Host } { as_kind(EMPTY_MAP,"script")? }
+    let all = names_of(p,"variable")
+    assert [ "${n.name} ${n.state()}" for n in all ] == ["boss Constant","kills Not used here","all Not read here"]
+    assert p.brains[0].nodes[p.brains[0].find("x") ?? 0].title == "Declare Object List all"
+}
+
+test "a map and its mode are read together, and undone in one step" {
+    let c = provide { std.sys.Host } { open_catalog(build_catalog()?) }
+    let a = App.fresh(1)
+    provide { std.sys.Host } { open_project(mut a,as_kind(EMPTY_MAP,"script")?) }
+    a.adding = true
+    let mode = provide { std.sys.Host } { save(as_kind(FULL_MODE,"mode")?) }
+    take_file(mut a,c,std.bytes.of_str(mode),Event { t:"load", k:"The mode" })
+    assert a.project.brains.len() == 2 && a.project.brains[1].asset == "The mode" && a.cameras.len() == 2
+    assert a.project.brains[0].id != a.project.brains[1].id
+    let said = codes(a.project,0)
+    assert !said.contains("elsewhere") && !said.contains("variable-unused")
+    // Saved, opened and read again, it's the same two files.
+    let again = load(std.bytes.of_str(save(a.project)),c)?
+    assert files_of(again).len() == 2 && codes(again,0) == said
+    undo(mut a,c)
+    assert a.project.brains.len() == 1 && a.cameras.len() == 1
+    redo(mut a,c)
+    assert a.project.brains.len() == 2 && codes(a.project,0) == said
+}
+
+test "two maps with one mode don't clash with each other" {
+    let p = provide { std.sys.Host } { as_kind("d declare-number-variable identifier=n scope=Global initial_value=1\ne on-round-start\ns set-number-variable identifier=n scope=Global value=2\ne.exec_out > s.exec_in","script")? }
+    let other = provide { std.sys.Host } { as_kind("d declare-number-variable identifier=n scope=Global initial_value=5","script")? }
+    let _ = add_file(mut p,other,"Second map")
+    assert !codes(p,0).contains("declared-twice") && !codes(p,1).contains("declared-twice") && codes(p,1).contains("variable-elsewhere")
+    let mode = provide { std.sys.Host } { as_kind("d declare-number-variable identifier=n scope=Global initial_value=1\ng get-number-variable identifier=n scope=Global\ne on-player-killed\np print-number-to-killfeed\ne.exec_out > p.exec_in\ng.value > p.number","mode")? }
+    let _ = add_file(mut p,mode,"The mode")
+    assert !codes(p,0).contains("declared-twice") && codes(p,2).contains("declared-twice") && !codes(p,1).contains("elsewhere")
+}

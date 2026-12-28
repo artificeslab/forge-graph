@@ -146,12 +146,22 @@ priv fn check_undeclared(mut p: Project, s: Survey, x: Held, users: Vec<Place>) 
 /// Variables that do nothing: declared and left, or set and never read.
 priv fn check_idle(mut p: Project, s: Survey, x: Held) {
     let at = x.declares[0]
-    let file = if scope_word(x.symbol) == "Local" { "" } else { " in this file" }
+    let file = if scope_word(x.symbol) == "Local" { "" } else if files_of(p).len() > 1 { " in this project" } else { " in this file" }
+    let node = p.brains[at.brain].nodes[at.node].clone()
+    if is_open_ended(s,x.symbol) {
+        // It's often there for the other file, so this is never a reason to delete it.
+        if x.gets.is_empty() && !s.dynamic.contains(node.game.replace("Declare ","Get ")) {
+            found(mut p,at,"","info","variable-elsewhere","Nothing in this file ${if is_idle(x) { "uses" } else { "reads" }} this variable. The ${s.lone} can use it. Fix: Add the ${s.lone} to this project to check.")
+            let near = x.sets.clone()
+            for u in x.bumps { near.push(u) }
+            lead(mut p,at,near)
+        }
+        return
+    }
     if is_idle(x) {
         found(mut p,at,"","info","variable-unused","Nothing${file} uses this variable. Fix: Delete it if you do not need it.")
         return
     }
-    let node = p.brains[at.brain].nodes[at.node].clone()
     if x.gets.is_empty() && !s.dynamic.contains(node.game.replace("Declare ","Get ")) {
         found(mut p,at,"","info","variable-never-read","Nothing${file} reads this variable, so it has no effect.")
         let near = x.sets.clone()

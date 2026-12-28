@@ -138,6 +138,7 @@ priv fn gap(p: Project, s: Survey, g: u64, node: u64, pin: u64) -> Option<Gap> {
         let x = s.held[k]
         let name = symbol_name(n.symbol)
         if x.filled || set_blind(p,s,x) { return .None }
+        if x.sets.is_empty() && is_open_ended(s,n.symbol) { return .None }
         if x.sets.is_empty() { return .Some(Gap { sure:true, why:"Nothing gives \"$name\" a value", symbol:n.symbol.clone(), fix:"Give the variable an Initial Value, or set it before this node.", near:x.declares.clone() }) }
         if x.begun { return .None }
         return .Some(Gap { sure:false, why:"\"$name\" has no value until a node sets it", symbol:n.symbol.clone(), fix:if symbol_part(n.symbol,2) == "object" { "Test Get Is Valid Object with a Branch first." } else { "Type an Initial Value on its Declare node." }, near:x.declares.clone() })
@@ -146,6 +147,7 @@ priv fn gap(p: Project, s: Survey, g: u64, node: u64, pin: u64) -> Option<Gap> {
     if n.op == "listen" && !is_dynamic(n) {
         let .Some(k) = s.calls_at.lookup(call_key(n)) else { return .None }
         let left_out = silent(p,s.calls[k],out.id)
+        if left_out.len() == s.calls[k].fired.len() && is_open_ended(s,n.symbol) { return .None }
         if left_out.is_empty() { return .None }
         let name = symbol_name(n.symbol)
         if left_out.len() == s.calls[k].fired.len() { return .Some(Gap { sure:true, why:"No trigger of \"$name\" sends \"${pin_name(out)}\"", fix:"Connect a value to \"${pin_name(out)}\" on the trigger node.", near:left_out.clone() }) }

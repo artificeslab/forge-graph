@@ -38,6 +38,8 @@ priv struct Survey {
     calls_at: Map<str, u64>
     /// Node types that take their name from a wire, so nobody can say what they touch.
     dynamic: Set<str>
+    /// A "map" or "mode" that would run with these and isn't here.
+    lone: str = ""
 }
 
 /// Variables of these types hold something even with no Initial Value.
@@ -109,18 +111,21 @@ priv fn lead(mut p: Project, at: Place, to: Vec<Place>) {
     p.brains[at.brain].issues[k].near = near
 }
 
-pub fn check_project(mut p: Project) {
-    for b in mut p.brains { b.issues.retain({ x => !x.wide }) }
+/// What takes files that run together to see. `lone` is the kind of file that isn't here.
+priv fn check_together(mut p: Project, lone: str) {
     let s = survey(p)
+    s.lone = lone.clone()
     check_variables(mut p,s)
     check_events(mut p,s)
     check_single_events(mut p)
-    check_named(mut p)
+    check_named(mut p,lone)
     check_known_all(mut p,s)
     check_nothing(mut p,s)
     check_repeats(mut p,s)
-    echo_shared(mut p)
 }
+
+/// Whether a file that isn't here can use this variable or event too.
+priv fn is_open_ended(s: Survey, symbol: str) -> bool { s.lone != "" && !symbol.starts_with("variable/Local ") && (symbol.starts_with("variable/") || symbol.starts_with("event/global/")) }
 
 /// Whether some Set of this kind takes its name from a wire: then it could be any variable.
 priv fn set_blind(p: Project, s: Survey, x: Held) -> bool {
@@ -156,11 +161,13 @@ priv fn check_variables(mut p: Project, s: Survey) {
         }
         let blind = set_blind(p,s,x)
         let where_ = if scope == "Local" { "" } else { " in this file" }
+        let open = is_open_ended(s,x.symbol)
         if !x.filled && x.sets.is_empty() && !blind {
-            found(mut p,x.declares[0],"initial_value","warning","variable-never-set","This variable never gets a value. Fix: Type an Initial Value.")
+            if open { found(mut p,x.declares[0],"initial_value","info","variable-set-elsewhere","Nothing in this file gives this variable a value. The ${s.lone} can set it. Fix: Add the ${s.lone} to this project to check.") }
+            else { found(mut p,x.declares[0],"initial_value","warning","variable-never-set","This variable never gets a value. Fix: Type an Initial Value.") }
             lead(mut p,x.declares[0],x.gets)
         }
-        if !x.filled && !x.bumps.is_empty() && !x.begun && (scope == "Local" || !blind || x.gets.is_empty()) {
+        if !x.filled && !x.bumps.is_empty() && !x.begun && !(open && x.sets.is_empty()) && (scope == "Local" || !blind || x.gets.is_empty()) {
             for u in x.bumps {
                 let b = p.brains[u.brain]
                 let up = above(b,s.links[u.brain],u.node)
@@ -181,16 +188,20 @@ priv fn check_variables(mut p: Project, s: Survey) {
 /// Two Declares that disagree: only one starting value can win.
 priv fn check_twice(mut p: Project, x: Held, name: str) {
     if x.declares.len() < 2 { return }
-    let first = p.brains[x.declares[0].brain].nodes[x.declares[0].node].value("initial_value")
-    for i in 1..x.declares.len() {
-        let at = x.declares[i]
+    let files = files_of(p)
+    for i in 1..x.declares.len() { for k in 0..i {
+        let (one,at) = (x.declares[k],x.declares[i])
+        // Two maps, or two modes, never run together.
+        let (a,b) = (p.brains[one.brain].asset.clone(),p.brains[at.brain].asset.clone())
+        if a != b && files.find({ f => f.asset == a }) is .Some(u) && files.find({ f => f.asset == b }) is .Some(v) && u.kind == v.kind { continue }
+        let first = p.brains[one.brain].nodes[one.node].value("initial_value")
         let mine = p.brains[at.brain].nodes[at.node].value("initial_value")
         if mine == first { continue }
-        found(mut p,at,"initial_value","warning","variable-declared-twice","This variable is declared with ${if first == "" { "no value" } else { first.clone() }} and with ${if mine == "" { "no value" } else { mine.clone() }}. The game can use either one. Fix: Keep one Declare node.")
-        lead(mut p,at,x.declares)
+        found(mut p,at,"initial_value","warning","variable-declared-twice","This variable is declared with ${if first == "" { "no value" } else { first.clone() }} and with ${if mine == "" { "no value" } else { mine.clone() }}. The game can use either one. Fix: ${if a == b { "Keep one Declare node." } else { "Give both the same Initial Value." }}")
+        lead(mut p,at,[one])
         share(mut p,at)
         return
-    }
+    } }
     check_again(mut p,x)
 }
 
@@ -251,7 +262,7 @@ priv fn check_events(mut p: Project, s: Survey) {
                     found(mut p,t,"","error","custom-event-other-place","The trigger is Global, but the event is Local. The event does not run. Fix: Replace the event node with \"On Custom Event, Global\".")
                     lead(mut p,t,s.calls[o].heard)
                     share(mut p,t)
-                } else { found(mut p,t,"","info","custom-event-no-listener-here","This file has no event \"$name\". It must be in a different map or mode.${like_event(s,c,true)}") }
+                } else { found(mut p,t,"","info","custom-event-no-listener-here","${if s.lone == "" { "This project has no event \"$name\", so this node does nothing." } else { "This file has no event \"$name\". The ${s.lone} can have it. Fix: Add the ${s.lone} to this project to check." }}${like_event(s,c,true)}") }
             }
         } else if shared && c.fired.is_empty() && other is .Some(o) && !s.calls[o].fired.is_empty() {
             // The triggers say so themselves when no event of their kind hears them.
@@ -261,12 +272,12 @@ priv fn check_events(mut p: Project, s: Survey) {
                 lead(mut p,h,s.calls[o].fired)
             }
         } else if c.fired.is_empty() && !s.dynamic.contains(n.game.replace("On ","Trigger ")) {
-            for h in c.heard { found(mut p,h,"","info","custom-event-no-trigger","No node in this ${if shared { "file" } else { "brain" }} triggers this event. ${if shared { "A different map or mode must trigger it." } else { "It never runs. Fix: Trigger it, or delete it." }}${like_event(s,c,false)}") }
+            for h in c.heard { found(mut p,h,"","info","custom-event-no-trigger","No node in this ${if shared { if s.lone == "" { "project" } else { "file" } } else { "brain" }} triggers this event. ${if shared { if s.lone == "" { "It does not run." } else { "The ${s.lone} can trigger it. Fix: Add the ${s.lone} to this project to check." } } else { "It never runs. Fix: Trigger it, or delete it." }}${like_event(s,c,false)}") }
         }
         if !shared && c.heard.len() > 1 {
             for h in c.heard { found(mut p,h,"","error","custom-event-heard-twice","This brain has ${c.heard.len()} events with this name. Only one of them runs. Fix: Keep one, and connect all the actions to it."); lead(mut p,h,c.heard) }
         }
-        if !c.fired.is_empty() { check_payload(mut p,s,c,name) }
+        if !c.fired.is_empty() && !is_open_ended(s,c.symbol) { check_payload(mut p,s,c,name) }
         if shared && !n.is_async { check_waits(mut p,s,c,name) }
     }
 }

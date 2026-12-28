@@ -33,6 +33,9 @@ priv fn words(id: str) -> str {
     "${std.text.upper(s[0..1].clone())}${s[1..s.len()]}"
 }
 
+/// A variable's type as Halo's nodes have it: `object-list` is "Object List".
+priv fn type_title(ty: str) -> str { std.text.join([words(w) for w in ty.split("-")]," ") }
+
 /// The best pin of a node for the other end of a wire: the closest type, then a required one.
 pub fn best_pin(n: Node, ty: str, want_input: bool) -> Option<u64> {
     let best: u64 = 0
@@ -144,5 +147,6 @@ priv fn name_node(mut n: Node, brain: str) {
     for verb in ["declare-","get-","set-","increment-","toggle-","-variable"] { ty = ty.replace(verb,"") }
     let place = if reach == "Local" { "Local $brain" } else { reach.clone() }
     n.symbol = "variable/$place/$ty/$name"
-    n.title = "${n.name.split(" ").get(0) ?? "Get"} $name"
+    // A Declare is the one place that says what a variable is.
+    n.title = if n.op == "declare" { "Declare ${type_title(ty)} $name" } else { "${n.name.split(" ").get(0) ?? "Get"} $name" }
 }

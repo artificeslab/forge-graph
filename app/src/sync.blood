@@ -144,6 +144,7 @@ priv fn take_waiting(mut a: App, c: Catalog) {
     all.retain({ w => !a.outbox.any({ o => o.brain == w.brain && o.key == w.key }) && !a.sending.any({ o => o.brain == w.brain && o.key == w.key }) })
     if all.is_empty() { return }
     make_changes(mut a.project,all,c)
+    seat_brains(mut a)
     keep_real(mut a)
     a.stale = true
 }

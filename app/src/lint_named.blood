@@ -20,7 +20,15 @@ priv fn made(p: Project, by: [str]) -> (Set<str>, bool) {
     (names,blind)
 }
 
-priv fn check_named(mut p: Project) {
+/// Whether a node is about something the kind of file that isn't here can make, and what that is.
+priv fn made_elsewhere(n: Node, name: str, watches: Set<str>, traits: Set<str>, globals: Set<str>) -> str {
+    if one_of(USES_WATCH,n.game) && !watches.contains(name) { "stopwatch" }
+    else if (one_of(USES_TRAITS,n.game) || n.game == "Remove Trait Set From Unit") && !traits.contains(name) { "trait set" }
+    else if n.game == "Get Global NavMarker" && !globals.contains(name) { "Global nav marker" }
+    else { "" }
+}
+
+priv fn check_named(mut p: Project, lone: str) {
     let (watches,watch_blind) = made(p,["Create Stopwatch"])
     let (started,start_blind) = made(p,["Start Stopwatch","Restart Stopwatch"])
     let (traits,trait_blind) = made(p,["Declare Trait Set","Create Trait Set"])
@@ -44,6 +52,11 @@ priv fn check_named(mut p: Project) {
                 found(mut p,at,"enabled","warning","menu-item-off","\"Enabled\" is off. Players see this item, but they cannot use it. Fix: Set \"Enabled\" to on.")
             }
             if name == "" { continue }
+            if lone != "" {
+                let what = made_elsewhere(n,name,watches,traits,globals)
+                if what != "" { found(mut p,at,"","info","made-elsewhere","Nothing in this file makes the $what \"$name\". The $lone can make it. Fix: Add the $lone to this project to check."); continue }
+                if n.game == "Create Stopwatch" { continue }
+            }
             if n.game == "Get NavMarker" && !mine.contains(name) {
                 found(mut p,at,"","error","marker-not-declared","This brain does not declare the nav marker \"$name\". Forge cannot build the script. Fix: ${if globals.contains(name) { "Use \"Get Nav Marker (Global)\", because that marker is Global." } else { "Add a \"Nav Marker\" node with this name." }}")
             } else if n.game == "Get Global NavMarker" && !globals.contains(name) && !global_blind {

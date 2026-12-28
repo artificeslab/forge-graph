@@ -8,7 +8,7 @@ priv fn answer(id: str, result: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\
 priv fn refuse(id: str, code: i64, why: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${std.json.encode(why)}}}" }
 priv fn told(text: str, bad: bool) -> str { "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}],\"isError\":$bad}" }
 
-priv const MAKE: str = r#"{"name":"new_project","description":"Open a published Halo Infinite map, mode or prefab's scripts as a new project that people can join in a browser. Gives its link, its id for the other tools and the problems found.","inputSchema":{"type":"object","properties":{"link":{"type":"string","description":"A Waypoint link, or a whole post with one in it"},"question":{"type":"string","description":"What the person says goes wrong. It's shown on the canvas."},"by":{"type":"string","description":"Who asked"}},"required":["link"]}}"#
+priv const MAKE: str = r#"{"name":"new_project","description":"Open a published Halo Infinite map, mode or prefab's scripts as a new project that people can join in a browser. Gives its link, its id for the other tools and the problems found.","inputSchema":{"type":"object","properties":{"link":{"type":"string","description":"A Waypoint link, or a whole post with one in it. Give the links of a map and its mode together to check both as one project"},"question":{"type":"string","description":"What the person says goes wrong. It's shown on the canvas."},"by":{"type":"string","description":"Who asked"}},"required":["link"]}}"#
 
 /// The tools with the project to use them on.
 priv fn all_tools() -> str {
@@ -16,6 +16,20 @@ priv fn all_tools() -> str {
     let each = scope.agent_tools().replace("\"inputSchema\":{\"type\":\"object\",\"properties\":{}","\"inputSchema\":{\"type\":\"object\",$project}")
     each = each.replace("\"inputSchema\":{\"type\":\"object\",\"properties\":{\"","\"inputSchema\":{\"type\":\"object\",$project,\"")
     "[$MAKE,${each.trim()[1..each.trim().len()]}"
+}
+
+/// A page any model can read and work from with nothing but a way to ask for a web address: what
+/// the project is, each tool, and how to use one.
+priv fn ai_page(at: str) -> str {
+    let h = "${scope.agent_guide()}\n\n# Tools\n\nUse a tool by sending its arguments as JSON with POST. The answer is text.\n\n    curl -s $at/overview -d '{}'\n    curl -s $at/read_nodes -d '{\"nodes\":[\"B1:N4\"],\"reach\":\"path\"}'\n"
+    let all = std.json.Value.parse(scope.agent_tools()) ?? .Null
+    for i in 0..all.len() {
+        let t = all.at(i) ?? .Null
+        h.push("\n## ${read(t,"name")}\n\n${read(t,"description")}\n")
+        let takes = ((t.get("inputSchema") ?? .Null).get("properties") ?? .Null).encode()
+        if takes != "{}" && takes != "null" { h.push("\nArguments: $takes\n") }
+    }
+    "$h\nStart with overview.\n"
 }
 
 /// A project's id, alone or at the end of its link.
@@ -59,7 +73,7 @@ priv fn mcp(hall: std.sync.Shared<std.sync.Mutex<Hall>>, conf: Conf, base: str, 
         "initialize" => {
             let version = read(params,"protocolVersion")
             let guide = if room == "" { "Projects are Halo Infinite Forge scripts that people look at together in a browser. new_project makes one from a Waypoint link; give the person its link. The other tools take the project.\n\n${scope.agent_guide()}" } else { scope.agent_guide() }
-            answer(id,"{\"protocolVersion\":${std.json.encode(if version == "" { "2025-06-18" } else { version })},\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"forge-graph\",\"version\":\"0.2\"},\"instructions\":${std.json.encode(guide)}}")
+            answer(id,"{\"protocolVersion\":${std.json.encode(if version == "" { "2025-06-18" } else { version })},\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"forge-graph\",\"version\":\"0.3\"},\"instructions\":${std.json.encode(guide)}}")
         }
         "ping" => answer(id,"{}")
         "tools/list" => answer(id,"{\"tools\":${if room == "" { all_tools() } else { scope.agent_tools() }}}")

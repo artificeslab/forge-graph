@@ -1,6 +1,6 @@
 ---
 name: use-forge-graph
-description: Open, read, explain, debug and fix a Halo Infinite Forge script with Forge graph's tools (overview, read_nodes, find_nodes, find_node_types, show, comment, edit, new_project). Use when someone gives a Waypoint link or a Forge graph project, asks why their Forge script or node graph doesn't work, or wants a script explained or changed.
+description: Open, read, explain, debug and fix a Halo Infinite Forge script with Forge graph's tools, over MCP or plain web requests (overview, read_nodes, find_nodes, find_node_types, show, comment, edit, new_project). Use when someone gives a Waypoint link or a Forge graph project, asks why their Forge script or node graph doesn't work, or wants a script explained or changed.
 ---
 
 # Use Forge graph
@@ -22,7 +22,16 @@ The tools come from a Forge graph server over MCP.
 In the page, **Ask › Connect** has the line for one project. If `/mcp` answers that it needs a key, ask the person for the
 server's `BOT_KEY` and send it as `Authorization: Bearer <key>`.
 
-Without MCP, the same tools are at `POST https://<server>/api/projects/<id>/tools/<tool>`, with the arguments as JSON.
+**Without MCP**, all you need is a way to run a command. Read the project's own page, then send each tool its arguments as JSON. The
+answer is text, and it needs no key:
+
+```bash
+curl -s https://<server>/p/<project>/ai
+curl -s https://<server>/p/<project>/ai/overview -d '{}'
+curl -s https://<server>/p/<project>/ai/read_nodes -d '{"nodes": ["B1:N4"], "reach": "path"}'
+```
+
+When the JSON has quotes in it, put it in a file and send `-d @file.json`.
 
 ## Addresses
 
@@ -39,13 +48,15 @@ an edit that deletes.
 3. **Look at the problems, but don't stop there.** An `error` means Forge won't build the script, or the script stops at that
    node. A `warning` does something else than it looks like. `info` is worth knowing. A problem only matters if it's on the way
    to the symptom.
-4. **Find where the symptom should come from.** Use `find_nodes` for the node that does it, such as "Set Nav Marker Enabled" or
+4. **Check that both halves are here.** A mode and a map share Global variables and events. If the overview says that one of them
+   isn't in the project, don't call a variable unused or never set. Ask the person to add the map or mode, or for its link.
+5. **Find where the symptom should come from.** Use `find_nodes` for the node that does it, such as "Set Nav Marker Enabled" or
    the variable's name.
-5. **Trace back to the event.** `read_nodes` with that node and `reach: "up"` gives everything it depends on. Check each step in
+6. **Trace back to the event.** `read_nodes` with that node and `reach: "up"` gives everything it depends on. Check each step in
    order: does the event fire, does each Branch go the way it should, does each value exist when it's read?
-6. **Follow names across brains.** `find_nodes` with a variable's, custom event's or stopwatch's name finds every use. Check that
+7. **Follow names across brains.** `find_nodes` with a variable's, custom event's or stopwatch's name finds every use. Check that
    the scope and the kind match.
-7. **Compare with the known causes** in `read-forge-scripts`, `references/troubleshooting.md`.
+8. **Compare with the known causes** in `read-forge-scripts`, `references/troubleshooting.md`.
 
 ## Say what you found
 

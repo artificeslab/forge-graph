@@ -80,16 +80,18 @@ priv fn menu_html(a: App) -> str {
         }
         "names-view" => h.push(names_menu(a))
         "name" => h.push(name_menu(a))
+        "file-row" => h.push(kit.item("drop-file:${a.menu.key}","trash","Remove from project",""))
         "brain-row" => h.push(kit.item("rename-brain:${a.menu.key}","text-t","Rename","Double click"))
         "brain" => {
             for i in 0..a.project.brains.len() {
                 let b = a.project.brains[i]
-                h.push(kit.row("brain:$i",brain_name(a.project,i),kit.Row { glyph:"brain", detail:b.asset.clone(), count:"${b.nodes.len()}", on:i == a.at }))
+                h.push(kit.row("brain:$i",brain_name(a.project,i),kit.Row { glyph:"brain", detail:if files_of(a.project).len() > 1 { file_title(a.project,b.asset) } else { "" }, count:"${b.nodes.len()}", on:i == a.at }))
             }
         }
         "file" => {
             h.push(kit.item("open","folder-open","Open file","Ctrl O"))
             h.push(kit.item("dialog:waypoint","globe-hemisphere-west","From Waypoint",""))
+            if !a.project.brains.is_empty() { h.push(kit.item("add-file","plus","Add map or mode","")) }
             h.push(kit.item("save","download-simple","Save file","Ctrl S"))
             h.push(kit.rule())
             let been = recent_html(a)

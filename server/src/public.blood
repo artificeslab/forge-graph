@@ -1,0 +1,106 @@
+namespace server
+
+//! A link people anywhere can open, for a server on someone's own computer: a free Cloudflare
+//! tunnel, which needs no account. Its program is fetched the first time it's asked for and kept
+//! with the projects. The address is a new one each time, and goes when the server stops.
+
+/// What the page is told of it.
+pub struct Door {
+    /// Someone wants it open.
+    wanted: bool = false
+    /// The server is stopping.
+    over: bool = false
+    /// Where it is, once people can use it: `https://….trycloudflare.com/`.
+    url: str = ""
+    /// What it's doing, or why it couldn't.
+    state: str = ""
+}
+
+priv const FROM: str = "https://github.com/cloudflare/cloudflared/releases/latest/download"
+
+/// The tunnel's program for this kind of computer.
+priv fn tunnel_name() -> str needs { std.sys.Process } {
+    if std.os.target() is .Windows { return "cloudflared-windows-amd64.exe" }
+    let kind: Option<std.sys.Output> = try std.sys.Process.run(std.sys.argv_command(["uname","-m"]))
+    let arm = if kind is .Some(o) { o.stdout.contains("aarch64") || o.stdout.contains("arm64") } else { false }
+    if arm { "cloudflared-linux-arm64" } else { "cloudflared-linux-amd64" }
+}
+
+/// The address in what the tunnel wrote, once it's joined up. Asked for any sooner, a name
+/// that isn't known yet is remembered as missing.
+priv fn tunnel_url(log: str) -> str {
+    if !log.contains("Registered tunnel connection") { return "" }
+    for bit in log.split("https://") {
+        let .Some(end) = (try bit.find(".trycloudflare.com")).ok() else { continue }
+        let name = bit[0..end]
+        if name != "" && name != "api" && !name.contains(" ") && !name.contains("/") && !name.contains("\"") { return "https://$name.trycloudflare.com/" }
+    }
+    ""
+}
+
+test "a tunnel's address is read once people can use it" {
+    let log = "{\"message\":\"Requesting https://api.trycloudflare.com/tunnel\"}\n{\"message\":\"|  https://big-red-door-one.trycloudflare.com  |\"}\n"
+    assert tunnel_url(log) == "" && tunnel_url("${log}{\"message\":\"Registered tunnel connection\"}") == "https://big-red-door-one.trycloudflare.com/"
+}
+
+priv fn tell_door(hall: std.sync.Shared<std.sync.Mutex<Hall>>, url: str, state: str) { std.sync.Shared.with_mutex(hall,{ mut h => h.door.url = url.clone(); h.door.state = state.clone() }) }
+priv fn wants_door(hall: std.sync.Shared<std.sync.Mutex<Hall>>) -> bool { std.sync.Shared.with_mutex(hall,{ mut h => h.door.wanted && !h.door.over }) }
+
+/// Fetch the tunnel's program, whole or not at all. Why not, or "".
+priv fn fetch_tunnel(path: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    if std.sys.Fs.exists(path) ?? false { return "" }
+    let part = "$path.part"
+    let cmd = std.sys.argv_command(["curl","-q","--fail","--silent","--location","--proto","=https","--proto-redir","=https","--max-time","600","--output",part.clone(),"$FROM/${tunnel_name()}"])
+    let got: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    if got.is_none() { let _ = try std.sys.Fs.remove(part); return "Couldn't download the tunnel. Is this computer online?" }
+    if !(std.os.target() is .Windows) {
+        let fd: Option<std.os.Fd> = try std.sys.Fs.open(part,.Read)
+        let .Some(f) = move fd else { return "Couldn't save the tunnel" }
+        let _: Option<()> = try std.sys.set_file_mode(f,0o700)
+        std.sys.Fs.close_quiet(move f)
+    }
+    let moved: Option<()> = try std.sys.Fs.rename(part,path)
+    if moved.is_none() { "Couldn't save the tunnel" } else { "" }
+}
+
+/// Keep the door as it's wanted, until the server stops.
+pub fn keep_door(hall: std.sync.Shared<std.sync.Mutex<Hall>>, root: str, at: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let path = "$root/${tunnel_name()}"
+    let log = "$root/tunnel.log"
+    // Some networks let only the plainer way through, so it's tried when the usual one fails.
+    let plain = false
+    let fails: u64 = 0
+    loop {
+        if std.sync.Shared.with_mutex(hall,{ mut h => h.door.over }) { return }
+        if !wants_door(hall) { std.sys.Clock.sleep(std.time.millis(300)); continue }
+        if !(std.sys.Fs.exists(path) ?? false) { tell_door(hall,"","Downloading, once. About 50 MB…") }
+        let why = fetch_tunnel(path)
+        if why != "" { std.sync.Shared.with_mutex(hall,{ mut h => h.door.wanted = false }); tell_door(hall,"",why); continue }
+        tell_door(hall,"","Opening…")
+        let _ = try std.sys.Fs.remove(log)
+        let cmd = std.sys.argv_command([path.clone(),"tunnel","--no-autoupdate","--protocol",if plain { "http2" } else { "auto" },"--url","http://$at","--logfile",log.clone()])
+        cmd.stdout = std.sys.Stream.Capture
+        cmd.stderr = std.sys.Stream.Null
+        let started: Option<std.sys.PipeChild> = try std.sys.spawn_stdin(cmd)
+        let .Some(child) = started else { std.sync.Shared.with_mutex(hall,{ mut h => h.door.wanted = false }); tell_door(hall,"","Couldn't start the tunnel"); continue }
+        let url = ""
+        let rest = std.bytes.Bytes.new()
+        let began = std.sys.Clock.now()
+        while wants_door(hall) {
+            // It says nothing here, so an end means it has stopped.
+            let read = try child.read_within(mut rest,500000000)
+            if read is .Ok(n) && n == 0 { break }
+            if url != "" { continue }
+            if std.sys.Clock.now() > began+40000000000 { break }
+            let text: Option<str> = try std.sys.Fs.read_text(log)
+            url = tunnel_url(text ?? "")
+            if url != "" { tell_door(hall,url,""); std.sys.Stdio.eprintln("Anyone can open it at $url until this stops") }
+        }
+        child.abort()
+        if !wants_door(hall) { tell_door(hall,"",""); fails = 0; continue }
+        if url == "" { plain = !plain; fails += 1 } else { fails = 0 }
+        if fails > 3 { std.sync.Shared.with_mutex(hall,{ mut h => h.door.wanted = false }); tell_door(hall,"","Cloudflare can't be reached from here. Try again later."); fails = 0; continue }
+        tell_door(hall,"","Opening again…")
+        std.sys.Clock.sleep(std.time.millis(1500))
+    }
+}

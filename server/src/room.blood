@@ -67,6 +67,8 @@ pub struct Hall {
     /// What all projects take on disk, and the most they may.
     stored: u64 = 0
     most: u64
+    /// The link people elsewhere can open.
+    door: Door = Door {}
     /// Questions asked of the model this hour.
     asked: u64 = 0
     hour: u64 = 0

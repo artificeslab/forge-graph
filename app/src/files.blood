@@ -1,0 +1,126 @@
+namespace scope
+
+//! The maps and modes in a project. A mode runs beside whichever map is played, and the two talk
+//! through Global and Object variables and Global events, so each is read with the other kind. Two
+//! maps never run together, and neither do two modes.
+
+/// One file: what its brains keep as `asset`, "" for the one the project began as.
+priv struct Filed { asset: str, kind: str }
+
+priv fn files_of(p: Project) -> Vec<Filed> {
+    let out = Vec.new<Filed>()
+    for b in p.brains {
+        let k = out.find_index({ f => f.asset == b.asset }) ?? out.len()
+        if k == out.len() { out.push(Filed { asset:b.asset.clone(), kind:if b.kind == "" { "" } else { "mode" } }) }
+        // A map can have Mode Brains on it, but a mode has no Script Brains.
+        if b.kind != "" && b.kind != "mode" { out[k].kind = "map" }
+    }
+    out
+}
+
+/// What people call a file.
+priv fn file_title(p: Project, asset: str) -> str { if asset != "" { asset.clone() } else if p.name != "" { p.name.clone() } else { "This file" } }
+
+/// What isn't here and would be read with this file: a "map", a "mode", or "" when nothing is.
+priv fn missing(files: Vec<Filed>, kind: str) -> str {
+    if kind == "" { return "" }
+    let other = if kind == "map" { "mode" } else { "map" }
+    if files.any({ f => f.kind == other || f.kind == "" }) { "" } else { other }
+}
+
+pub fn check_project(mut p: Project) {
+    for b in mut p.brains { b.issues.retain({ x => !x.wide }) }
+    let files = files_of(p)
+    if files.count({ f => f.kind == "map" }) < 2 && files.count({ f => f.kind != "map" }) < 2 {
+        let lone = if files.is_empty() { "" } else { missing(files,files[0].kind) }
+        check_together(mut p,lone)
+    } else {
+        for f in files {
+            let q = Project { name:p.name.clone() }
+            for b in p.brains { if b.asset == f.asset || files.any({ o => o.asset == b.asset && o.kind != f.kind }) { q.brains.push(b.clone()) } }
+            check_together(mut q,missing(files,f.kind))
+            for b in q.brains {
+                if b.asset != f.asset { continue }
+                let .Some(g) = p.brains.find_index({ o => o.id == b.id }) else { continue }
+                for x in b.issues { if x.wide { p.brains[g].issues.push(x.clone()) } }
+            }
+        }
+    }
+    echo_shared(mut p)
+}
+
+/// Put another file's brains in the project, and give the changes that do it and take it back.
+pub fn add_file(mut p: Project, move q: Project, name: str) -> (Vec<Change>, Vec<Change>) {
+    let forward = Vec.new<Change>()
+    let back = Vec.new<Change>()
+    let own = if q.name.trim() != "" { q.name.trim().clone() } else if name.trim() != "" { name.trim().clone() } else { "Another file" }
+    let title = own.clone()
+    let n: u64 = 2
+    while p.brains.any({ b => file_title(p,b.asset) == title }) { title = "$own ($n)"; n += 1 }
+    for b in q.brains {
+        let next = b.clone()
+        next.asset = title.clone()
+        let k: u64 = 2
+        while p.brains.any({ o => o.id == next.id }) { next.id = "f$k-${b.id}"; k += 1 }
+        let text = ""
+        write_brain(mut text,next)
+        forward.push(Change { brain:"", key:"b:${next.id}", value:text })
+        back.push(Change { brain:"", key:"b:${next.id}", value:"" })
+        p.brains.push(move next)
+    }
+    for (list,mark) in [(q.variables.clone(),"v:"),(q.events.clone(),"e:")] {
+        for c in list_changes("[]",list,mark) {
+            let id = c.key[2..c.key.len()].clone()
+            if mark == "v:" { p.variables = relisted(p.variables,id,c.value) } else { p.events = relisted(p.events,id,c.value) }
+            back.push(Change { brain:"", key:c.key.clone(), value:"" })
+            forward.push(c.clone())
+        }
+    }
+    check_project(mut p)
+    (forward,back)
+}
+
+/// Take in a brain from a change, or take one out. True when the brains are others now.
+priv fn put_brain(mut p: Project, id: str, value: str, c: Catalog) -> bool {
+    let at = p.brains.find_index({ b => b.id == id })
+    if value == "" {
+        let .Some(i) = at else { return false }
+        let _ = try p.brains.remove(i)
+        return true
+    }
+    if at.is_some() { return false }
+    let v = std.json.Value.parse(value) ?? .Null
+    let names = bindings_of(std.json.Value.parse(p.variables) ?? .Null,std.json.Value.parse(p.events) ?? .Null)
+    let made = try read_brain(v,p.brains.len(),c,names)
+    let .Ok(b) = made else { return false }
+    b.id = id.clone()
+    let asset = read(v,"assetId")
+    b.asset = if asset.starts_with("a_") { asset[2..asset.len()].clone() } else { asset }
+    p.brains.push(move b)
+    true
+}
+
+/// The page after brains came or went: a place to look from for each, and a brain on screen.
+priv fn seat_brains(mut a: App) {
+    let n = a.project.brains.len()
+    if a.cameras.len() > n { a.cameras.clear(); a.fitted.clear() }
+    while a.cameras.len() < n { a.cameras.push(Camera {}); a.fitted.push(false) }
+    if a.at >= n && n > 0 { a.at = 0; a.sel.clear() }
+}
+
+/// Take a file out of the project.
+priv fn drop_file(mut a: App, c: Catalog, asset: str) {
+    if files_of(a.project).len() < 2 { return }
+    let forward = Vec.new<Change>()
+    let back = Vec.new<Change>()
+    for b in a.project.brains {
+        if b.asset != asset { continue }
+        let text = ""
+        write_brain(mut text,b)
+        forward.push(Change { brain:"", key:"b:${b.id}", value:"" })
+        back.push(Change { brain:"", key:"b:${b.id}", value:text })
+    }
+    make_changes(mut a.project,forward,c)
+    seat_brains(mut a)
+    finish_step(mut a,move forward,move back,"Remove file")
+}

@@ -3,7 +3,7 @@
 Find out why your Halo Infinite Forge script doesn't work, in a browser, with other people.
 
 Paste the Waypoint link of a map, mode or prefab. Its node graphs open, and a list says what's wrong with them and how to
-fix it. Send the page's link to someone and they're in the same graph with you. Nobody makes an account.
+fix it. Add the mode a map is played with, and both are checked together. Send the page's link to someone and they're in the same graph with you. Nobody makes an account.
 
 ![A script open in Forge graph, with a problem explained beside it](docs/screenshot.png)
 
@@ -16,6 +16,8 @@ posted in your Discord.
   declared in the wrong scope, an event nothing triggers, a value that's empty when it's read. Some problems have a Fix button.
 - **Follow the script.** Trace what runs before and after a node. See everywhere a variable, custom event or stopwatch is
   used, in every brain. Search all of them at once.
+- **Check a map with its mode.** They share variables and events, so a project can hold several maps and modes. With only one of
+  them open, it tells you what it can't check.
 - **Work on it together.** Move nodes, change them, draw, and leave comments. Changes show for everyone as you make them, and
   you can undo yours. Pick a name and the project remembers who was there.
 - **Ask an AI.** If the host has set one up, it reads the graph and answers in a comment. You can also connect your own.
@@ -51,8 +53,10 @@ DOMAIN=graph.example.com docker compose --profile https up -d
 
 Without a domain, `docker compose up -d` is enough.
 
-The [hosting guide](host/README.md) has the settings, your own domain on Windows, updates and
-backups.
+**To let people in**, choose **Share**, then **Get a public link**. It needs no account, domain or open ports. The link lasts until you
+stop the server. For one that lasts, use your own domain.
+
+The [hosting guide](host/README.md) has the settings, your own domain, updates and backups.
 
 A project's link is its only key. Anyone who has it can read and change the project, so share it as you would a password.
 
@@ -73,8 +77,8 @@ The hosting guide has a [discord.js example](host/README.md#your-bot) that start
 
 - **In the page.** Give the server any model with an OpenAI-style API, such as OpenAI, OpenRouter or Ollama. People can then
   ask it about their script.
-- **From your own tools.** The server is also an MCP server, so Claude Code or your bot's model can read a project, comment on
-  it and fix it.
+- **From your own tools.** Paste one line to any AI that can run a command, such as Pi with a local model, or connect Claude Code
+  over MCP. It reads the project, comments on it and fixes it.
 
 Both are in the [hosting guide](host/README.md#your-model). The [skills](skills) teach an AI how Forge scripts work and how to use
 the tools, so point yours at them.

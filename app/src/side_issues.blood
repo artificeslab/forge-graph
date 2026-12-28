@@ -36,6 +36,11 @@ priv fn side_issues(a: App) -> str {
         }
     }
     kinds.sort_by({ x, y => std.Ord.cmp((x.0,found[y.1].len(),x.1),(y.0,found[x.1].len(),y.1)) })
+    let files = files_of(a.project)
+    let lone = if files.len() == 1 { missing(files,files[0].kind) } else { "" }
+    if lone != "" && a.project.brains.any({ b => b.issues.any({ x => x.code is "made-elsewhere" | "variable-elsewhere" | "variable-set-elsewhere" | "custom-event-no-listener-here" | "custom-event-no-trigger" }) }) {
+        h.push("<div class='line lone'><span class='grow'>The $lone isn't here, so some of this can't be checked.</span>${kit.button("add-file","plus","Add $lone",kit.Look { style:"action" })}</div>")
+    }
     h.push("<div class='list problems'>")
     if total == 0 { h.push("<p class='none'>${if a.find.trim() != "" { "No match" } else { "No problems found" }}</p>") }
     for (_,k,level,code) in kinds {

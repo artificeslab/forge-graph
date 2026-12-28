@@ -9,6 +9,7 @@ services:
     mem_limit: 512m
     environment:
       URL: ${URL:-}
+      PUBLIC_LINK: ${PUBLIC_LINK:-}
       BOT_KEY: ${BOT_KEY:-}
       MAX_MB: ${MAX_MB:-2048}
       LLM_URL: ${LLM_URL:-}

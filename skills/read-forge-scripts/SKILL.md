@@ -49,7 +49,8 @@ is the same.
 - **With no Initial Value a variable holds nothing, not 0 or false.** Increment and Toggle do nothing to it. Add, Subtract and
   Round To Whole Number stop the script. Compare and Branch take it as false. Multiply and Divide take it as 0.
 - Nothing resets a variable at the end of a round.
-- A variable shared by a map's brain and a mode's brain is declared in both, with the same Initial Value.
+- A map and a mode talk through Global and Object variables. Each file declares what it shares, with the same Initial Value. A
+  variable that nothing uses in the map is often there for the mode.
 
 A name can also come over a wire from an Identifier node. It means the same as typing it.
 

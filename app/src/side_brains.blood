@@ -9,10 +9,12 @@ priv fn entries(b: Brain) -> Vec<u64> {
     out
 }
 
+priv fn file_glyph(p: Project, asset: str) -> str { if files_of(p).any({ f => f.asset == asset && f.kind == "map" }) { "map-trifold" } else { "flag" } }
+
 priv fn side_brains(a: App) -> str {
     let filter = a.find.trim()
     let many = a.project.brains.len() > 1
-    let h = side_top("Brains","<b class='count'>${a.project.brains.len()}</b>",kit.search("find",a.find,"Filter by name or event"))
+    let h = side_top("Brains","<b class='count'>${a.project.brains.len()}</b>${kit.button("add-file","plus","",kit.Look { tip:"Add a map or mode" })}",kit.search("find",a.find,"Filter by name or event"))
     h.push("<div class='list'>")
     let assets = Vec.new<str>()
     for b in a.project.brains { if !assets.contains(b.asset) { assets.push(b.asset.clone()) } }
@@ -50,7 +52,7 @@ priv fn side_brains(a: App) -> str {
         if assets.len() > 1 && many {
             let key = "asset/$asset"
             let open = is_open(a,key,true)
-            h.push(kit.head("fold:$key",if asset == "" { "This file" } else { asset.clone() },kit.Row { caret:caret(open), count:"$count" }))
+            h.push(kit.head("fold:$key",file_title(a.project,asset),kit.Row { glyph:file_glyph(a.project,asset), caret:caret(open), count:"$count", menu:"file-row:$asset" }))
             if !open { continue }
         }
         h.push(rows)

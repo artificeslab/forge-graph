@@ -18,8 +18,9 @@ priv fn dialog_html(a: App) -> str {
 priv fn waypoint_html(a: App) -> str {
     let body = "<form data-cmd='waypoint' class='body' style='padding:0'>${kit.field("link","Waypoint link","","https://www.halowaypoint.com/halo-infinite/ugc/…")}"
     if a.busy != "" { body.push("<p>${kit.esc(a.busy)}</p>") }
-    body.push("<div class='line'><span class='grow'></span>${kit.button("waypoint","cloud-arrow-down","Load",kit.Look { style:"primary", off:a.busy != "" })}</div></form>")
-    kit.dialog("Load from Waypoint",body)
+    let file = if a.adding { kit.button("open","folder-open","Open file",kit.Look { style:"quiet" }) } else { "" }
+    body.push("<div class='line'>$file<span class='grow'></span>${kit.button("waypoint","cloud-arrow-down",if a.adding { "Add" } else { "Load" },kit.Look { style:"primary", off:a.busy != "" })}</div></form>")
+    kit.dialog(if a.adding { "Add a map or mode" } else { "Load from Waypoint" },body)
 }
 
 priv fn share_html(a: App) -> str {
@@ -34,11 +35,37 @@ priv fn share_html(a: App) -> str {
         return kit.dialog("Share",body)
     }
     body.push("<div class='line'>${kit.field("room-link","Link",room_link(a),"").replace("class='field'","class='field grow'")}</div>")
-    body.push("<div class='line'>${kit.button("leave","x","Leave",kit.Look { style:"quiet" })}<span class='grow'></span>${kit.button("copy-link","copy","Copy link",kit.Look { style:"primary" })}</div>")
+    if is_near(a.host) && a.door == "" {
+        let waits = a.door_state.ends_with("…")
+        let why = if a.door_state != "" { a.door_state.clone() } else if is_home(a.host) { "Only this computer can open this link." } else { "Only people on your network can open this link." }
+        body.push("<div class='line'><small class='grow'>${kit.esc(why)}</small>${if a.own { kit.button("public:on","globe","Get a public link",kit.Look { style:"primary", off:waits }) } else { "" }}</div>")
+    } else if a.own && a.door != "" {
+        body.push("<div class='line'><small class='grow'>Anyone with it can edit. It works until Forge graph stops, and the next one is different.</small>${kit.button("public:off","x","Close it",kit.Look { style:"quiet" })}</div>")
+    }
+    body.push("<div class='line'>${kit.button("leave","x","Leave",kit.Look { style:"quiet" })}<span class='grow'></span>${kit.button("copy-link","copy","Copy link",kit.Look { style:if is_near(a.host) && a.door == "" { "action" } else { "primary" } })}</div>")
     kit.dialog("Share",body)
 }
 
-priv fn room_link(a: App) -> str { "${a.host}p/${a.room}" }
+/// The part of an address that says which computer: `http://192.168.1.5:8080/` is 192.168.1.5.
+priv fn computer(address: str) -> str {
+    let rest = address.replace("https://","").replace("http://","")
+    rest.replace("/",":").split(":").get_cloned(0) ?? ""
+}
+priv fn is_home(address: str) -> bool { let c = computer(address); c is "localhost" | "127.0.0.1" }
+/// An address that means nothing away from here.
+priv fn is_near(address: str) -> bool {
+    let c = computer(address)
+    if is_home(address) || c.starts_with("192.168.") || c.starts_with("10.") || c.ends_with(".local") || !c.contains(".") { return true }
+    let bits = c.split(".")
+    bits[0] == "172" && bits.len() == 4 && (std.num.parse_u64(bits[1]) ?? 0) >= 16 && (std.num.parse_u64(bits[1]) ?? 99) < 32
+}
+
+test "a link is told apart by who can open it" {
+    assert is_home("http://localhost:18080/") && is_near("http://192.168.1.5:8080/") && is_near("http://172.20.0.2/") && is_near("http://my-pc:8080/")
+    assert !is_near("https://big-red-door.trycloudflare.com/") && !is_near("https://graph.example.com/") && !is_near("http://172.67.1.1/")
+}
+
+priv fn room_link(a: App) -> str { "${if a.door != "" && is_near(a.host) { a.door.clone() } else { a.host.clone() }}p/${a.room}" }
 
 /// Who this is, asked once and kept by the browser.
 priv fn name_html(a: App) -> str {
@@ -52,9 +79,10 @@ priv fn ask_html(a: App) -> str {
     let size = prompt(a).len()
     body.push("<div class='line'><small>${size/1000+1} KB</small><span class='grow'></span>${kit.button("copy-case","copy","Copy for a model",kit.Look { style:if a.model { "action" } else { "primary" } })}${if a.model { kit.button("ask-model","sparkle","Ask",kit.Look { style:"primary", off:a.busy != "" }) } else { "" }}</div><hr>")
     if a.room == "" {
-        body.push("<div class='line'><span class='grow'><strong>Connect a model</strong><small>It joins this graph live: reads it, comments and fixes.</small></span>${kit.button("connect-model","plugs-connected","Connect",kit.Look { style:"action", off:a.busy != "" })}</div>")
+        body.push("<div class='line'><span class='grow'><strong>Connect your AI</strong><small>It joins this graph live: reads it, comments and fixes.</small></span>${kit.button("connect-model","plugs-connected","Connect",kit.Look { style:"action", off:a.busy != "" })}</div>")
     } else {
-        body.push("<div class='field'><span>Connect Claude Code</span><pre class='command'>${kit.esc(connect_line(a))}</pre></div><div class='line'><small>${if a.peers.any({ q => q.model }) { "A model is connected" } else { "Other MCP clients: use the address in that line" }}</small><span class='grow'></span>${kit.button("copy-connect","copy","Copy",kit.Look { style:"action" })}</div>")
+        body.push("<div class='field'><span>${if a.peers.any({ q => q.model }) { "An AI is connected" } else { "Connect any AI: paste this to it" }}</span><pre class='command'>${kit.esc(ai_line(a))}</pre></div><div class='line'><span class='grow'></span>${kit.button("copy-ai","copy","Copy",kit.Look { style:"action" })}</div>")
+        body.push("<div class='field'><span>Claude Code, or anything with MCP</span><pre class='command'>${kit.esc(connect_line(a))}</pre></div><div class='line'><span class='grow'></span>${kit.button("copy-connect","copy","Copy",kit.Look { style:"action" })}</div>")
     }
     body.push("<hr>${kit.area("reply","Reply",a.reply,"Paste an answer to jump to the nodes it names",3)}")
     let rows = ""
@@ -64,6 +92,9 @@ priv fn ask_html(a: App) -> str {
     }
     kit.dialog("Ask a model","$body<div>$rows</div>")
 }
+
+/// Enough for an AI that can run a command or open an address: the page there says the rest.
+priv fn ai_line(a: App) -> str { "Run: curl -s ${a.host}p/${a.room}/ai\nThen help me with the Halo Infinite Forge script there." }
 
 priv fn connect_line(a: App) -> str { "claude mcp add --transport http forge-graph \"${a.host}mcp/${a.room}\"" }
 

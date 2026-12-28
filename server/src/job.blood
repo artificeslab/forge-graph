@@ -119,6 +119,13 @@ pub fn do_job() needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } 
             let s = Said { report:p.kept.report.clone(), name:p.kept.report.name.clone(), version:p.kept.version.clone(), file:p.file.clone(), old:p.old }
             if j.do == "make" {
                 let made = scope.load(std.compress.gzip.decompress(std.sys.Fs.read(p.file)?,MOST_SAID) ?? [],c)?
+                let links = links_in(j.link)
+                for k in 1..links.len() {
+                    let more = from_link(links[k],"",true,j.root,c)?
+                    if more.why != "" || more.file == "" { say(Said { text:more.why.clone(), bad:true })?; return }
+                    let next = scope.load(std.compress.gzip.decompress(std.sys.Fs.read(more.file)?,MOST_SAID) ?? [],c)?
+                    let _ = scope.add_file(mut made,next,more.kept.report.name)
+                }
                 if j.question.trim() != "" { scope.add_question(mut made,j.author,j.question,clock()) }
                 s.file = "${j.root}/waypoint/${token()}.new"
                 s.report = scope.report_of(made)

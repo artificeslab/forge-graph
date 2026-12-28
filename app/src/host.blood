@@ -98,6 +98,19 @@ priv fn take_file(mut a: App, c: Catalog, file: [u8], e: Event) {
     let loaded = if kept.get_view("project") is .Some(doc) { try load(std.bytes.of_str(doc.encode()),c) } else { try load(file,c) }
     let .Ok(p) = loaded else { say(mut a,"Not a Forge project, map or mode"); return }
     if p.brains.is_empty() { say(mut a,"No scripts in this file"); return }
+    if a.adding && e.v == "" && !a.project.brains.is_empty() {
+        a.source = ""
+        a.adding = false
+        a.dialog = ""
+        let n = a.project.brains.len()
+        let (forward,back) = add_file(mut a.project,move p,e.k)
+        seat_brains(mut a)
+        finish_step(mut a,move forward,move back,"Add file")
+        a.panel = "brains"
+        a.side.last = "brains"
+        say(mut a,"Added ${file_title(a.project,a.project.brains[n].asset)}")
+        return
+    }
     if p.name == "" { p.name = e.k.clone() }
     leave(mut a)
     open_project(mut a,move p)

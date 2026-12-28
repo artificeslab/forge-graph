@@ -70,6 +70,21 @@ priv fn uuid(id: str) -> bool {
     true
 }
 
+/// Every map, mode and prefab a text links to, each once: a map and its mode are one project.
+priv fn links_in(text: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let seen = Vec.new<str>()
+    let cut = text.clone()
+    for mark in [" ","\n","\t","<",">","(",")","[","]","|","*","\"","'",","] { cut = cut.replace(mark," ") }
+    for word in cut.split(" ") {
+        let .Some((_,id,_)) = link_parts(word) else { continue }
+        if seen.contains(id) || out.len() >= 6 { continue }
+        seen.push(id)
+        out.push(word.clone())
+    }
+    out
+}
+
 /// The kind, id and, in a file's own address, version in a link: `…/ugc/modes/<id>`, with
 /// whatever follows. A whole post will do: its first such link is taken.
 priv fn link_parts(link: str) -> Option<(str, str, str)> {

@@ -8,7 +8,7 @@ priv const READS: str = "n when-stopwatch-reaches-n-seconds identifier=Count tim
 test "a stopwatch is one name in every brain, with what each node does to it" {
     let a = provide { std.sys.Host } { app_with([MAKES,READS])? }
     let all = names_of(a.project,"stopwatch")
-    assert [ "${n.name} ${n.place}${n.uses.len()} ${n.state()}" for n in all ] == ["Count 4 In use","Other 1 Never created"]
+    assert [ "${n.name} ${n.place}${n.uses.len()} ${n.state()}" for n in all ] == ["Count 4 In use","Other 1 Not created here"]
     assert [ "${u.role} ${use_words(a.project.brains[u.brain],links(a.project.brains[u.brain]),u)}" for u in all[0].uses ] == ["create Created, not started","restart Restarted from 0","reach At 3 seconds: Nothing","reach At 20 seconds: Kill All Squads"]
     assert names_of(a.project,"variable").is_empty() && names_of(a.project,"event").is_empty()
     let titles = [ n.title.clone() for n in a.project.brains[1].nodes ]
@@ -20,7 +20,7 @@ test "a stopwatch is renamed, placed and deleted from its tab, and undone" {
     let a = provide { std.sys.Host } { app_with([MAKES,READS])? }
     run(mut a,c,"panel:stopwatches","")
     let page = panel_html(a)
-    assert page.contains("Count") && page.contains("Never created") && !page.contains("Local to one brain")
+    assert page.contains("Count") && page.contains("Not created here") && !page.contains("Local to one brain")
     let s = names_of(a.project,"stopwatch")[0].symbol.clone()
     edit_name(mut a,s,"name","Timer")
     let next = names_of(a.project,"stopwatch")

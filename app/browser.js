@@ -192,6 +192,7 @@ function act(a) {
     case 'left': goodbye(); room = ''; history.replaceState(null, '', base); clearTimeout(beating); beating = 0; listen(); break;
     case 'sync': me = a.body.me.id; post(a.body).then(r => now('heard', {v: JSON.stringify(r)}), () => now('lost')); break;
     case 'answer': post({op: 'ask', room, comment: a.comment}, 'work').catch(fail); break;
+    case 'public': post({op: 'public', on: a.on}).then(follow).catch(fail); break;
     case 'frame': soon(); break;
     case 'beat': beatIn(a.after); break;
   }
@@ -340,14 +341,16 @@ const goodbye = () => navigator.sendBeacon(base + 'api', new Blob([JSON.stringif
 
 // The server says what happens in the project as it happens. A page nobody looks at lets go,
 // so it costs nothing, and catches up when it's looked at.
-let stream = null, resting = 0;
+// Some proxies open the stream and hold back what's in it, so it counts once something came.
+let stream = null, resting = 0, proven = false;
 function listen() {
   stream?.close();
+  proven = false;
   stream = new EventSource(base + 'events' + (room ? `?room=${room}&id=${me}` : ''));
-  stream.onmessage = e => now('told', {v: e.data});
+  stream.onmessage = e => { proven = true; now('told', {v: e.data}); };
   stream.onopen = () => { watch(); if (room) now('beat'); };
 }
-const listening = () => stream?.readyState === EventSource.OPEN;
+const listening = () => proven && stream?.readyState === EventSource.OPEN;
 document.addEventListener('visibilitychange', () => {
   clearTimeout(resting);
   if (document.hidden) resting = setTimeout(() => { stream?.close(); stream = null; }, 60000);
@@ -359,9 +362,15 @@ setInterval(() => { if (stream?.readyState === EventSource.CLOSED) listen(); }, 
 
 async function watch() {
   const v = await fetch(base + 'version', {cache: 'no-store'}).then(r => r.json()).catch(() => null);
-  if (!v) return;
+  if (!v) return null;
+  now('door', {k: v.url, v: v.state, b: +!!v.own});
   if (v.version !== VERSION && watch.seen !== v.version) { watch.seen = v.version; $('#update').hidden = false; }
   if (v.model) now('in', {k: 'model', v: '1'});
+  return v;
+}
+// While a public link is being made, what the server says of it.
+async function follow() {
+  for (;;) { const v = await watch(); if (!v || v.url || !v.state.endsWith('…')) return; await new Promise(done => setTimeout(done, 700)); }
 }
 
 async function join() {

@@ -73,6 +73,7 @@ pub const RULES: str = "How Halo Infinite runs these graphs:
 - An event's or action's data outputs only exist in that node's own execution string.
 - A variable is its name + scope + type. Object scope keeps one value per object, and every Get and Set needs that object wired in. Local scope is one brain's.
 - A stopwatch is its name: every brain shares the one of that name, it has no scope, and it does nothing until a Create Stopwatch runs. Reset sets it to 0 and stops it; Restart sets it to 0 and starts it. Without one, Get Stopwatch Elapsed Time gives -1.
+- A mode runs beside a map, and they share Global and Object variables, Global events and stopwatches. With only one of them here, what looks unused, never set or never triggered may be done by the other.
 - Declare nodes run once as the script loads, so their inputs must be fixed values.
 - Global custom events reach every brain of the map and mode; other custom events only their own brain.
 - A brain holds 128 nodes and 512 wires. An event that triggers itself needs a Wait.

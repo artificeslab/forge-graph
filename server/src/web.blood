@@ -36,9 +36,31 @@ priv fn json(status: u16, move text: str) -> http.Response {
 /// A good answer, or an error one's status.
 priv fn plain(move text: str) -> http.Response { json(if text.starts_with("{\"error\"") { 422 } else { 200 },move text) }
 
-/// Where this is, as the one asking sees it. A proxy says how it was asked.
-priv fn base_of(req: http.Request, conf: Conf) -> str {
+/// Asked for by the computer this runs on, by its own name for itself.
+priv fn is_own(req: http.Request) -> bool {
+    if req.header("X-Forwarded-For").is_some() || req.header("CF-Connecting-IP").is_some() { return false }
+    let host = req.header("Host") ?? ""
+    let name = host.split(":").get_cloned(0) ?? ""
+    name is "localhost" | "127.0.0.1"
+}
+
+/// The address people elsewhere can use, or "" when there's none that's known.
+priv fn open_url(hall: std.sync.Shared<std.sync.Mutex<Hall>>, conf: Conf) -> str {
     if conf.url != "" { return if conf.url.ends_with("/") { conf.url.clone() } else { "${conf.url}/" } }
+    std.sync.Shared.with_mutex(hall,{ mut h => h.door.url.clone() })
+}
+
+/// Where this is, as the one asking sees it. A proxy says how it was asked. What's asked for
+/// here gets the address that works everywhere, as a bot beside the server posts it elsewhere.
+priv fn base_of(req: http.Request, conf: Conf, hall: std.sync.Shared<std.sync.Mutex<Hall>>) -> str {
+    let known = open_url(hall,conf)
+    if conf.url != "" || known != "" && is_own(req) { return known }
+    seen_at(req,conf)
+}
+
+/// The address in the browser of the one asking.
+priv fn seen_at(req: http.Request, conf: Conf) -> str {
+    if conf.url != "" && !is_own(req) { return if conf.url.ends_with("/") { conf.url.clone() } else { "${conf.url}/" } }
     let host = req.header("X-Forwarded-Host") ?? req.header("Host") ?? "localhost"
     let sort = if (req.header("X-Forwarded-Proto") ?? "http").starts_with("https") { "https" } else { "http" }
     "$sort://$host/"
@@ -138,7 +160,7 @@ priv fn allowed(req: http.Request, conf: Conf) -> bool { conf.key == "" || std.c
 /// What takes a while.
 priv fn slow(hall: std.sync.Shared<std.sync.Mutex<Hall>>, conf: Conf, meta: http.RequestMeta, req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, http.SseHub } {
     let text = std.text.from_utf8_slice(req.body_bytes()) ?? ""
-    let base = base_of(req,conf)
+    let base = base_of(req,conf,hall)
     let room = req.param(0) ?? ""
     if !allowed(req,conf) && meta.route_id is 11 | 12 | 13 | 14 { return json(401,error("Give the server's key: Authorization: Bearer …")) }
     match meta.route_id {
@@ -176,6 +198,10 @@ priv fn slow(hall: std.sync.Shared<std.sync.Mutex<Hall>>, conf: Conf, meta: http
             let (said,bad) = on_project(hall,conf,room,req.param(1) ?? "",if text.trim() == "" { "{}" } else { text })
             json(if bad { 422 } else { 200 },if bad { error(said) } else { "{\"text\":${std.json.encode(said)}}" })
         }
+        17 => {
+            let (said,bad) = on_project(hall,conf,room,req.param(1) ?? "",if text.trim() == "" { "{}" } else { text })
+            http.Response.text(if bad { 422 } else { 200 },said).with_content_type("text/plain; charset=utf-8").with_header("Cache-Control","no-store")
+        }
         14 | 15 => {
             let reply = mcp(hall,conf,base,room,text)
             if reply == "" { http.Response.empty(202) } else { json(200,reply) }
@@ -203,9 +229,9 @@ priv fn ask(hall: std.sync.Shared<std.sync.Mutex<Hall>>, conf: Conf, room: str, 
 
 pub layer Quick(hall: std.sync.Shared<std.sync.Mutex<Hall>>, conf: Conf, site: Site): http.Exchange needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.SseHub } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        for (path,id) in [("/",1u32),("/p/{room}",2),("/p/{room}/doc",3),("/a/{name}",4),("/version",5),("/events",6),("/icons/*path",7),("/sounds/*path",8),("/api/tools",9)] { b.add_with_plan(.Get,path,id,http.BodyPlan.Discard)? }
+        for (path,id) in [("/",1u32),("/p/{room}",2),("/p/{room}/doc",3),("/a/{name}",4),("/version",5),("/events",6),("/icons/*path",7),("/sounds/*path",8),("/api/tools",9),("/p/{room}/ai",16)] { b.add_with_plan(.Get,path,id,http.BodyPlan.Discard)? }
         b.add_with_plan(.Post,"/api",20,http.BodyPlan.Buffer {})?
-        for (path,id) in [("/work",10u32),("/api/projects",11),("/api/projects/{room}/tools/{tool}",13),("/mcp",14),("/mcp/{room}",15)] { b.add_with_plan(.Post,path,id,http.BodyPlan.Worker {})? }
+        for (path,id) in [("/work",10u32),("/api/projects",11),("/api/projects/{room}/tools/{tool}",13),("/mcp",14),("/mcp/{room}",15),("/p/{room}/ai/{tool}",17)] { b.add_with_plan(.Post,path,id,http.BodyPlan.Worker {})? }
         b.add_with_plan(.Get,"/api/projects/{room}",12,http.BodyPlan.Worker {})?
     }
 
@@ -220,7 +246,11 @@ pub layer Quick(hall: std.sync.Shared<std.sync.Mutex<Hall>>, conf: Conf, site: S
                 if move data is .Some(d) { http.Response.bytes(200,move d).with_content_type("application/json").with_header("Content-Encoding","gzip").with_header("Cache-Control","private, max-age=31536000, immutable") } else { json(404,error("That project is gone")) }
             }
             4 => asset(site,first)
-            5 => json(200,"{\"version\":\"${site.version}\",\"model\":${conf.model}}")
+            5 => {
+                let door = std.sync.Shared.with_mutex(hall,{ mut h => h.door.clone() })
+                json(200,"{\"version\":\"${site.version}\",\"model\":${conf.model},\"url\":${std.json.encode(open_url(hall,conf))},\"state\":${std.json.encode(door.state)},\"own\":${is_own(req) && conf.url == ""}}")
+            }
+            16 => if std.sync.Shared.with_mutex(hall,{ mut h => find_room(mut h,first,now).is_some() }) { http.Response.text(200,ai_page("${seen_at(req,conf)}p/$first/ai")).with_content_type("text/plain; charset=utf-8").with_header("Cache-Control","no-store") } else { http.Response.text(404,"There is no such project") }
             6 => {
                 let (room,me) = who_asks(req)
                 if room != "" && (!http.SseHub.subscribe(meta.conn_id,room)) { return .Reply(http.Response.status(503)) }
@@ -235,7 +265,15 @@ pub layer Quick(hall: std.sync.Shared<std.sync.Mutex<Hall>>, conf: Conf, site: S
             20 => {
                 // Nobody's page elsewhere may send here for them.
                 if !(req.header("Content-Type") ?? "").starts_with("application/json") { return .Reply(json(415,error("POST JSON here"))) }
-                plain(quick(hall,conf,std.text.from_utf8_slice(req.body_bytes()) ?? ""))
+                let text = std.text.from_utf8_slice(req.body_bytes()) ?? ""
+                if text.starts_with("{\"op\":\"public\"") {
+                    // Only whoever runs the server opens it to the world.
+                    if !is_own(req) || conf.url != "" { return .Reply(json(403,error("Only the computer that runs the server can do that"))) }
+                    let on = !text.contains("\"on\":false")
+                    std.sync.Shared.with_mutex(hall,{ mut h => h.door.wanted = on; if on && h.door.url == "" { h.door.state = "Opening…" } })
+                    return .Reply(json(200,"{}"))
+                }
+                plain(quick(hall,conf,text))
             }
             _ => http.Response.status(if meta.match_status == 0 { 404 } else { meta.match_status })
         }
@@ -267,7 +305,7 @@ priv fn who_asks(req: http.Request) -> (str, str) {
 
 pub layer Slow(hall: std.sync.Shared<std.sync.Mutex<Hall>>, conf: Conf): http.WorkerHandler needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, http.SseHub } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        if (meta.route_id != 12) && !(req.header("Content-Type") ?? "").starts_with("application/json") { return .Reply(json(415,error("POST JSON here"))) }
+        if !(meta.route_id is 12 | 17) && !(req.header("Content-Type") ?? "").starts_with("application/json") { return .Reply(json(415,error("POST JSON here"))) }
         .Reply(slow(hall,conf,meta,req))
     }
 }

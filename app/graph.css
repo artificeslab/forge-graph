@@ -96,3 +96,5 @@ canvas {display:block;width:100vw;height:100vh}
 #update[hidden] {display:none}
 @media (max-width:1100px) {.title {display:none} .side {bottom:76px}}
 #style:not(:empty)~#hint .toast {bottom:122px}
+
+.lone {padding:8px 12px;font-size:12px;color:var(--soft)}

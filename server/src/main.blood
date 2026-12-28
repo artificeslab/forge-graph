@@ -119,10 +119,13 @@ priv fn serve() needs { std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError,
     defer pool.release()
     std.sys.Stdio.eprintln("Forge graph is at http://localhost:$port and keeps its projects in ${conf.root}")
     if std.os.target() is .Windows { std.sys.Stdio.eprintln("Keep this window open. Closing it stops the server.") }
+    if std.text.lower(setting("PUBLIC_LINK","")) is "on" | "yes" | "true" | "1" { std.sync.Shared.with_mutex(hall,{ mut h => h.door.wanted = true }) }
+    let at = "${setting("HOST","127.0.0.1")}:$port"
     provide { http.SseHub.Memory(http.SseHubConfig {}) } {
         provide { Slow(hall,conf) } {
             scope {
                 let workers = fork { pool.run() }
+                let door = fork { keep_door(hall,conf.root,at) }
                 defer pool.close()
                 provide { http.WorkerLane.FromPool(pool) } {
                     provide { Quick(hall,conf,site), Tidy(hall) } {
@@ -134,6 +137,8 @@ priv fn serve() needs { std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError,
                 }
                 let now = clock()
                 std.sync.Shared.with_mutex(hall,{ mut h => tidy(mut h,now) })
+                std.sync.Shared.with_mutex(hall,{ mut h => h.door.over = true })
+                door.join_ok()
                 pool.close()
                 workers.join_ok()
             }

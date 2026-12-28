@@ -65,6 +65,9 @@ pub fn agent_do(mut a: App, c: Catalog, name: str, args: std.json.Value) -> (str
 priv fn agent_overview(a: App) -> str {
     let p = a.project
     let h = "${quoted(if p.name == "" { "Untitled" } else { p.name.clone() })}\n"
+    let files = files_of(p)
+    for f in files { if files.len() > 1 { h.push("This project has the ${f.kind} ${quoted(file_title(p,f.asset))}.\n") } }
+    if files.len() == 1 && missing(files,files[0].kind) != "" { h.push("Only the ${files[0].kind} is here, not the ${missing(files,files[0].kind)} it runs with.\n") }
     for q in a.peers {
         if q.model { continue }
         let who = if q.name == "" { "A guest" } else { quoted(q.name) }

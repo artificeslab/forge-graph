@@ -297,15 +297,17 @@ pub fn put(mut b: Brain, key: str, value: str, c: Catalog, names: Bindings) {
 pub fn make_changes(mut p: Project, changes: Vec<Change>, c: Catalog) {
     if changes.is_empty() { return }
     let listed = Set.new<str>()
+    let came = false
     for change in changes {
         if change.brain != "" || change.key.len() < 3 { continue }
+        if change.key.starts_with("b:") { if put_brain(mut p,change.key[2..change.key.len()].clone(),change.value,c) { came = true }; continue }
         let id = change.key[2..change.key.len()].clone()
         if change.key.starts_with("v:") { p.variables = relisted(p.variables,id,change.value) }
         else if change.key.starts_with("e:") { p.events = relisted(p.events,id,change.value) }
         let _ = listed.insert(move id)
     }
     let names = bindings_of(std.json.Value.parse(p.variables) ?? .Null,std.json.Value.parse(p.events) ?? .Null)
-    let any = !listed.is_empty()
+    let any = !listed.is_empty() || came
     for i in 0..p.brains.len() {
         let id = p.brains[i].id.clone()
         let touched = false
