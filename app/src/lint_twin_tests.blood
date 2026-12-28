@@ -28,6 +28,11 @@ test "a variable declared with one type and used with another" {
     assert marks_on(two,0,"d") == "" && marks_on(two,1,"g") == "error variable-not-declared"
 }
 
+test "one Set with another scope than all the other nodes" {
+    let p = provide { std.sys.Host } { project_of(["d declare-number-variable identifier=n scope=Global initial_value=0\ne on-player-killed\ns set-number-variable identifier=n scope=Object value=2\ne.exec_out > s.exec_in\ne.killed_player > s.object\ng get-number-variable identifier=n scope=Global\np print-number-to-killfeed\ns.exec_out > p.exec_in\ng.value > p.number"])? }
+    assert [ x.message.clone() for x in p.brains[0].issues if x.code == "variable-scope-mismatch" ] == ["1 node uses Object scope, but the Declare node and 1 other node use Global scope. These are two different variables. Nothing sets the Global variable, so it keeps its start value. Fix: Use Global scope on the node that has Object scope."]
+}
+
 test "names that are alike" {
     assert is_like("Bomb_State_Disarmed","Bomb_State_Disarming") && is_like("Kill Count","kill_count")
     assert !is_like("Door1","Door2") && !is_like("Area_Site_A","Area_Site_B") && !is_like("wave_10_done","wave_11_done") && !is_like("Red","Blue") && !is_like("a","a")

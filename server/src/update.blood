@@ -5,7 +5,7 @@ namespace server
 //! files, and ends in a way that has it started again.
 
 /// This version.
-pub const VERSION: str = "0.5"
+pub const VERSION: str = "0.5.1"
 priv const RELEASES: str = "https://github.com/artificeslab/forge-graph/releases"
 /// How the program ends to be started again, as the new one.
 pub const AGAIN: u8 = 75

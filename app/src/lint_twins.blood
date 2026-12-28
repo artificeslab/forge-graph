@@ -95,6 +95,21 @@ priv fn share(mut p: Project, at: Place) {
     p.brains[at.brain].issues[k].shared = true
 }
 
+/// One name with two scopes, and both in use: they're two variables, and one of them is declared.
+priv fn split_text(x: Held, y: Held, scope: str, theirs: str) -> str {
+    let mine = x.gets.len()+x.sets.len()+x.bumps.len()
+    let rest = y.gets.len()+y.sets.len()+y.bumps.len()
+    let who = if mine == 1 { "1 node uses" } else { "$mine nodes use" }
+    let others = if rest == 1 { "1 other node" } else { "$rest other nodes" }
+    let filled = !x.sets.is_empty() || !x.bumps.is_empty()
+    let effect = if filled && !y.gets.is_empty() && y.sets.is_empty() && y.bumps.is_empty() { " Nothing sets the $theirs variable, so it keeps its start value." }
+        else if x.gets.is_empty() { " Nothing reads the $scope variable." }
+        else if !filled { " Nothing sets the $scope variable." }
+        else { "" }
+    let fix = if mine <= rest { "Use $theirs scope on the ${if mine == 1 { "node that has" } else { "nodes that have" }} $scope scope." } else { "Use the same scope on all the nodes." }
+    "$who $scope scope, but the Declare node and $others use $theirs scope. These are two different variables.$effect Fix: $fix"
+}
+
 /// What an undeclared variable does in the game, from what the nodes do with it.
 priv fn undeclared_effect(p: Project, s: Survey, x: Held) -> (str, bool) {
     let object = scope_word(x.symbol) == "Object"
@@ -137,7 +152,7 @@ priv fn check_undeclared(mut p: Project, s: Survey, x: Held, users: Vec<Place>) 
         found(mut p,at,"","error","variable-scope-mismatch","Declared as Local in the brain \"${brain_name(p,there.brain)}\", but used in this brain. $effect Fix: Move the Declare node to this brain, or use Global scope on all the nodes.")
     } else {
         let level = if sure || y.filled { "error" } else { "warning" }
-        found(mut p,at,"",level,"variable-scope-mismatch","Declared as $theirs, but used as $scope. The Declare node has no effect. $effect Fix: ${if is_idle(y) { "Set the Declare node to $scope scope." } else { "Use the same scope on all the nodes." }}")
+        found(mut p,at,"",level,"variable-scope-mismatch",if !is_idle(y) { split_text(x,y,scope,theirs) } else {"Declared as $theirs, but used as $scope. The Declare node has no effect. $effect Fix: Set the Declare node to $scope scope." })
     }
     lead(mut p,at,near)
     share(mut p,at)
