@@ -94,32 +94,61 @@ priv fn linger() needs { std.sys.Host } {
     let _: Option<std.bytes.Bytes> = try std.sys.Stdio.read_all_bytes(1)
 }
 
-/// Started by systemd itself, which starts it again when it ends that way.
-priv fn is_unit() -> bool needs { std.sys.Env, std.sys.Process } { (std.sys.Env.var("SYSTEMD_EXEC_PID") ?? "") == "${std.sys.Process.pid()}" }
-
 /// Run the server and stay: started again when it asks, as the new version after an update, in
-/// the same window. It ends when this does, by the end of its input.
+/// the same window. The public links are kept beside it, by a process that an update leaves alone.
+/// Both end when this does, by the end of their input.
 priv fn keep_running() needs { std.sys.Host } {
     let me: Option<str> = try std.sys.Process.self_path()
     let path = me ?? program()
-    loop {
-        let cmd = std.sys.argv_command([path.clone(),"serve","kept"])
-        cmd.stdout = std.sys.Stream.Capture
-        cmd.stderr = std.sys.Stream.Inherit
-        let started: Option<std.sys.PipeChild> = try std.sys.spawn_stdin(cmd)
-        let .Some(child) = started else { std.sys.Stdio.eprintln("Forge graph can't start"); linger(); return }
-        // It says nothing here: this ends when it does.
-        let said = std.bytes.Bytes.new()
-        loop { let more: Option<u64> = try child.read_some(mut said); if (more ?? 0) == 0 { break } }
-        let ended: Option<std.sys.Output> = try child.close()
-        let code = if ended is .Some(o) && o.status is .Code { code } { code } else { 1u8 }
-        if code == AGAIN { continue }
-        if code != 0 { linger(); std.sys.Process.exit(code) }
-        return
+    let doors = Vec.new<std.sys.PipeChild>()
+    let code: u8 = AGAIN
+    while code == AGAIN {
+        let started = helper(path,["serve","kept","doors"])
+        let .Some(server) = started else { std.sys.Stdio.eprintln("Forge graph can't start"); code = 1; break }
+        let from = std.bytes.Bytes.new()
+        let back = std.bytes.Bytes.new()
+        loop {
+            let read = try server.read_within(mut from,200000000)
+            if read is .Ok(n) && n == 0 { break }
+            for line in lines_of(mut from) {
+                // Nothing runs for the links until there's one.
+                if doors.is_empty() && line.starts_with("want\t") { if helper(path,["doors"]) is .Some(d) { doors.push(move d) } }
+                if !doors.is_empty() { let _ = try doors[0].write_all(std.bytes.of_str(line)) }
+            }
+            if !doors.is_empty() {
+                let _ = try doors[0].read_within(mut back,1000000)
+                for line in lines_of(mut back) { let _ = try server.write_all(std.bytes.of_str(line)) }
+            }
+        }
+        let ended: Option<std.sys.Output> = try server.close()
+        code = if ended is .Some(o) && o.status is .Code { code: c } { c } else { 1u8 }
+    }
+    for d in move doors { let _ = try d.close() }
+    if code != 0 { linger(); std.sys.Process.exit(code) }
+}
+
+/// This program again, for a part of the work. It's spoken to by its input and output.
+priv fn helper(path: str, words: Vec<str>) -> Option<std.sys.PipeChild> needs { std.sys.Process } {
+    let all: Vec<str> = [path.clone()]
+    all.append_cloned(words)
+    let cmd = std.sys.argv_command(all)
+    cmd.stdout = std.sys.Stream.Capture
+    cmd.stderr = std.sys.Stream.Inherit
+    try std.sys.spawn_stdin(cmd)
+}
+
+/// Started by a version before 0.5, which updated itself to this and knows nothing of the links:
+/// this keeps them and the server from here on, and ends when that one does.
+priv fn under_old() needs { std.sys.Host, std.tasks.Tasks } {
+    scope {
+        let end = fork { let rest = std.bytes.Bytes.new(); let _: Option<u64> = try std.sys.Stdio.read_in(mut rest); std.sys.Process.exit(0) }
+        keep_running()
+        std.sys.Process.exit(0)
+        end.join_ok()
     }
 }
 
-/// `kept` is by keep_running.
+/// `kept` is by keep_running, which also keeps the public links.
 priv fn serve(kept: bool) needs { std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, http.WorkerLimitExceeded } {
     let home = beside()
     // Made here, so that a new version's files never go over someone's settings.
@@ -128,7 +157,7 @@ priv fn serve(kept: bool) needs { std.sys.Host, std.tasks.Tasks } fails { std.sy
         if example is .Some(text) { let _: Option<()> = try std.sys.Fs.write("$home/settings.txt",text) }
     }
     let port = number("PORT",8080)
-    let can = kept || is_unit()
+    let can = kept
     let conf = Conf {
         run:program(), can, root:setting("DATA","$home/data"), site:setting("SITE","$home/site"), url:setting("URL",""), key:setting("BOT_KEY","")
         model:setting("LLM_URL","") != "" && setting("LLM_MODEL","") != "", asks:number("LLM_PER_HOUR",60)
@@ -147,17 +176,22 @@ priv fn serve(kept: bool) needs { std.sys.Host, std.tasks.Tasks } fails { std.sy
     defer pool.release()
     std.sys.Stdio.eprintln("Forge graph is at http://localhost:$port and keeps its projects in ${conf.root}")
     if std.os.target() is .Windows { std.sys.Stdio.eprintln("Keep this window open. Closing it stops the server.") }
-    if std.text.lower(setting("PUBLIC_LINK","")) is "on" | "yes" | "true" | "1" { std.sync.Shared.with_mutex(hall,{ mut h => h.door.wanted = true }) }
+    let link = std.text.lower(setting("PUBLIC_LINK",""))
+    // One that lasts is there again without being asked for.
+    let lasts = link == "permanent" || (std.sys.Fs.exists("${conf.root}/lasting") ?? false)
+    let quickly = link is "on" | "yes" | "true" | "1"
     let updates = setting("UPDATES","")
     let at = "${setting("HOST","127.0.0.1")}:$port"
+    std.sync.Shared.with_mutex(hall,{ mut h => h.at = at.clone(); if conf.url == "" { h.lasting.wanted = lasts; h.quick.wanted = quickly && !lasts } })
     provide { http.SseHub.Memory(http.SseHubConfig {}) } {
         provide { Slow(hall,conf) } {
             scope {
                 let workers = fork { pool.run() }
-                let door = fork { keep_door(hall,conf.root,at) }
+                let quick = fork { if kept { tell_doors(hall) } else { keep_quick(hall,conf.root) } }
+                let lasting = fork { if !kept { keep_lasting(hall,conf.root) } }
                 let fresh = fork { keep_fresh(hall,conf.run,home,updates,can,port) }
                 // The end of its input is the end of what keeps it running.
-                let kin = fork { if kept { let end = std.bytes.Bytes.new(); let _: Option<u64> = try std.sys.Stdio.read_in(mut end); std.sync.Shared.with_mutex(hall,{ mut h => h.stop = true }) } }
+                let kin = fork { if kept { hear_doors(hall) } }
                 defer pool.close()
                 provide { http.WorkerLane.FromPool(pool) } {
                     provide { Quick(hall,conf,site), Tidy(hall) } {
@@ -169,8 +203,9 @@ priv fn serve(kept: bool) needs { std.sys.Host, std.tasks.Tasks } fails { std.sy
                 }
                 let now = clock()
                 std.sync.Shared.with_mutex(hall,{ mut h => tidy(mut h,now) })
-                std.sync.Shared.with_mutex(hall,{ mut h => h.door.over = true })
-                door.join_ok()
+                std.sync.Shared.with_mutex(hall,{ mut h => h.over = true })
+                quick.join_ok()
+                lasting.join_ok()
                 fresh.join_ok()
                 pool.close()
                 workers.join_ok()
@@ -188,8 +223,13 @@ pub fn main() fails { std.sys.IoError, std.Malformed, http.WorkerLimitExceeded }
             "job" => do_job()?
             "prepare" => { let a = std.os.args(); if a.len() == 4 { std.sys.Stdio.write_out("${prepare(a[1],a[2],a[3])}\n")? } }
             "version" => std.sys.Stdio.write_out("$VERSION\n")?
-            "serve" => serve(std.os.args().get_cloned(1) == .Some("kept"))?
-            _ => if is_unit() { serve(false)? } else { keep_running() }
+            "serve" => {
+                let kept = std.os.args().get_cloned(1) == .Some("kept")
+                let far = std.os.args().get_cloned(2) == .Some("doors")
+                if kept && !far { under_old() } else { serve(kept)? }
+            }
+            "doors" => keep_doors(setting("DATA","${beside()}/data"))
+            _ => keep_running()
         }
     }
 }

@@ -49,35 +49,84 @@ pub fn check_project(mut p: Project) {
     echo_shared(mut p)
 }
 
-/// Put another file's brains in the project, and give the changes that do it and take it back.
-pub fn add_file(mut p: Project, move q: Project, name: str) -> (Vec<Change>, Vec<Change>) {
-    let forward = Vec.new<Change>()
-    let back = Vec.new<Change>()
+/// How alike two brains are, from 0 to 1: the nodes both have, by number and type.
+priv fn likeness(a: Brain, b: Brain) -> f64 {
+    if a.nodes.is_empty() || b.nodes.is_empty() { return 0.0 }
+    let has = Set.new<str>()
+    for n in a.nodes { let _ = has.insert("${n.id}/${n.def}") }
+    b.nodes.count({ n => has.contains("${n.id}/${n.def}") }).to_f64()/std.num.max(a.nodes.len(),b.nodes.len()).to_f64()
+}
+
+/// A name nobody gave: a mode's file has no names of its brains, so they're numbered.
+priv fn is_numbered(name: str) -> bool { name.starts_with("Mode Brain ") || name.starts_with("Script Brain ") || name.starts_with("Brain ") }
+
+/// The brain of `among` that's the same one as `b`, saved another time.
+priv fn same_brain(among: Vec<Brain>, b: Brain) -> Option<u64> {
+    let best = 0.5
+    let found: Option<u64> = .None
+    for i in 0..among.len() { if among[i].kind == b.kind { let k = likeness(among[i],b); if k > best { best = k; found = .Some(i) } } }
+    found
+}
+
+/// What came of adding a file.
+pub struct Added {
+    forward: Vec<Change> = []
+    back: Vec<Change> = []
+    /// The files it's here as: a map, and the mode that was built on it.
+    files: Vec<str> = []
+    /// Brains that were numbered and got their names from it.
+    named: u64 = 0
+}
+
+/// Put another file's brains in the project, with the changes that do it and take it back. A mode
+/// that's here from its own file has no names for its brains, and takes them from the map it was
+/// built on; then the map's copy of it isn't needed.
+pub fn add_file(mut p: Project, move q: Project, name: str) -> Added {
+    let out = Added {}
     let own = if q.name.trim() != "" { q.name.trim().clone() } else if name.trim() != "" { name.trim().clone() } else { "Another file" }
-    let title = own.clone()
-    let n: u64 = 2
-    while p.brains.any({ b => file_title(p,b.asset) == title }) { title = "$own ($n)"; n += 1 }
-    for b in q.brains {
-        let next = b.clone()
-        next.asset = title.clone()
-        let k: u64 = 2
-        while p.brains.any({ o => o.id == next.id }) { next.id = "f$k-${b.id}"; k += 1 }
-        let text = ""
-        write_brain(mut text,next)
-        forward.push(Change { brain:"", key:"b:${next.id}", value:text })
-        back.push(Change { brain:"", key:"b:${next.id}", value:"" })
-        p.brains.push(move next)
+    for f in files_of(q) {
+        let these = [b.clone() for b in q.brains if b.asset == f.asset]
+        // Names go to whichever of the two has none.
+        let known: u64 = 0
+        for b in mut these {
+            let .Some(i) = same_brain(p.brains,b) else { continue }
+            known += 1
+            if is_numbered(b.name) && !is_numbered(p.brains[i].name) { b.name = p.brains[i].name.clone(); out.named += 1 }
+            else if !is_numbered(b.name) && is_numbered(p.brains[i].name) {
+                out.forward.push(Change { brain:p.brains[i].id.clone(), key:"b:name", value:text_value(b.name).encode() })
+                out.back.push(Change { brain:p.brains[i].id.clone(), key:"b:name", value:text_value(p.brains[i].name).encode() })
+                p.brains[i].name = b.name.clone()
+                out.named += 1
+            }
+        }
+        if f.asset != "" && f.kind == "mode" && known*2 > these.len() { continue }
+        let base = if f.asset == "" { own.clone() } else { f.asset.clone() }
+        let title = base.clone()
+        let n: u64 = 2
+        while p.brains.any({ b => file_title(p,b.asset) == title }) { title = "$base ($n)"; n += 1 }
+        out.files.push(title.clone())
+        for b in these {
+            let next = b.clone()
+            next.asset = title.clone()
+            let k: u64 = 2
+            while p.brains.any({ o => o.id == next.id }) { next.id = "f$k-${b.id}"; k += 1 }
+            let text = ""
+            write_brain(mut text,next)
+            out.forward.push(Change { brain:"", key:"b:${next.id}", value:text })
+            out.back.push(Change { brain:"", key:"b:${next.id}", value:"" })
+            p.brains.push(move next)
+        }
     }
     for (list,mark) in [(q.variables.clone(),"v:"),(q.events.clone(),"e:")] {
         for c in list_changes("[]",list,mark) {
             let id = c.key[2..c.key.len()].clone()
             if mark == "v:" { p.variables = relisted(p.variables,id,c.value) } else { p.events = relisted(p.events,id,c.value) }
-            back.push(Change { brain:"", key:c.key.clone(), value:"" })
-            forward.push(c.clone())
+            out.back.push(Change { brain:"", key:c.key.clone(), value:"" })
+            out.forward.push(c.clone())
         }
     }
     check_project(mut p)
-    (forward,back)
+    out
 }
 
 /// Take in a brain from a change, or take one out. True when the brains are others now.

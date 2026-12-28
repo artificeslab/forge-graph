@@ -12,12 +12,14 @@ priv const FOLDED: u64 = 0x070102
 
 /// The structs worth opening: the way to the brains, their JSON, the strings, the table of what
 /// scripts call an object (1.44), the objects' types and brain numbers, and the folders' names.
-priv const OPENED: [u64; 13] = [0,0x08,BRAIN,0x0b,0x02,OBJECT,0x0403,0x0409,0x040917,0x07,0x0701,FOLDED,0x0701020a]
+priv const OPENED: [u64; 16] = [0x05,0x0504,0x040901,0,0x08,BRAIN,0x0b,0x02,OBJECT,0x0403,0x0409,0x040917,0x07,0x0701,FOLDED,0x0701020a]
 
 @derive(Copy)
 priv struct PlacedObject {
     ty: i64 = 0
     brain: i64 = -1
+    /// The prefab it's in, by its place in `prefabs`.
+    prefab: i64 = -1
 }
 
 /// A line of Forge's folder list: an object's name, its place in the object list, and a number
@@ -37,6 +39,8 @@ priv struct Contents {
     strings: Vec<str> = []
     placed: Vec<PlacedObject> = []
     folded: Vec<FolderLine> = []
+    /// Each prefab's name, by its place in the strings.
+    prefabs: Vec<i64> = []
     /// What scripts call an object, and its place in the object list, in turn.
     table: Vec<i64> = []
     brain: i64 = -1
@@ -68,12 +72,14 @@ priv fn opened(path: u64) -> bool {
 
 /// A number worth keeping.
 priv fn noted(path: u64) -> bool {
-    path is 0x080201 | 0x022d | 0x040301 | 0x04091701 | 0x07010209 | 0x0701020b | 0x0701020a01
+    path is 0x050401 | 0x0409010b | 0x080201 | 0x022d | 0x040301 | 0x04091701 | 0x07010209 | 0x0701020b | 0x0701020a01
 }
 
 priv fn note(v: i64, path: u64, mut out: Contents) {
     let last = out.placed.len()
     if path == 0x080201 { out.brain = v }
+    else if path == 0x050401 { let n = out.prefabs.len(); if n > 0 { out.prefabs[n-1] = v } }
+    else if path == 0x0409010b { if last > 0 { out.placed[last-1].prefab = v } }
     else if path == 0x022d { out.table.push(v) }
     else if path == 0x040301 { if last > 0 { out.placed[last-1].ty = v } }
     else if path == 0x04091701 { if last > 0 { out.placed[last-1].brain = v } }
@@ -105,6 +111,7 @@ priv fn bond_value(b: [u8], mut pos: u64, ty: u64, path: u64, depth: u64, mut ou
         if end > b.len() { fail std.Malformed { at: pos } }
         if opened(path) {
             if path == OBJECT { out.placed.push(PlacedObject {}) }
+            if path == 0x05 { out.prefabs.push(-1) }
             if path == BRAIN { out.brain = -1 }
             let line = out.line
             if path == FOLDED { out.line = out.folded.len(); out.folded.push(FolderLine {}) }
@@ -226,6 +233,42 @@ priv fn object_names(f: Contents, types: Map<str,str>) -> Vec<str> {
         }
     }
     out
+}
+
+/// The mode built on this map, as the place of its prefab, or -1. A prefab with Mode Brains and no
+/// Script Brain is a mode's; one that's there again under the same name is a part of the map, like
+/// an item station with a brain of its own. Of several the one with the most brains is it.
+priv fn mode_prefab(f: Contents) -> i64 {
+    let modes = [0u64 for _ in f.prefabs]
+    let scripts = [false for _ in f.prefabs]
+    for o in f.placed {
+        if o.brain < 0 || o.prefab < 0 || o.prefab >= f.prefabs.len().to_i64() { continue }
+        if o.ty == MODE_BRAIN { modes[o.prefab.to_u64()] += 1 } else { scripts[o.prefab.to_u64()] = true }
+    }
+    let best: i64 = -1
+    let most: u64 = 0
+    let even = false
+    for i in 0..modes.len() {
+        if modes[i] == 0 || scripts[i] { continue }
+        let again = false
+        for k in 0..modes.len() { if k != i && modes[k] > 0 && f.prefabs[k] == f.prefabs[i] { again = true } }
+        if again { continue }
+        if modes[i] == most { even = true }
+        if modes[i] > most { most = modes[i]; best = i.to_i64(); even = false }
+    }
+    if even { -1 } else { best }
+}
+
+priv fn at(ty: i64, prefab: i64) -> PlacedObject { PlacedObject { ty, brain:0, prefab } }
+test "a mode on a map is told from the parts of the map" {
+    let f = Contents { prefabs:[5,5,7,9], placed:[at(MODE_BRAIN,0),at(MODE_BRAIN,1),at(MODE_BRAIN,2),at(1,2),at(666388790,-1)] }
+    assert mode_prefab(f) == -1
+    f.placed[3].ty = MODE_BRAIN
+    assert mode_prefab(f) == 2
+    f.placed.push(at(MODE_BRAIN,3))
+    assert mode_prefab(f) == 2
+    f.placed.push(at(MODE_BRAIN,3))
+    assert mode_prefab(f) == -1
 }
 
 /// The place in the object list of what a script calls object `id`: the table's word for it,

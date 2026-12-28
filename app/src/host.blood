@@ -102,13 +102,15 @@ priv fn take_file(mut a: App, c: Catalog, file: [u8], e: Event) {
         a.source = ""
         a.adding = false
         a.dialog = ""
-        let n = a.project.brains.len()
-        let (forward,back) = add_file(mut a.project,move p,e.k)
+        let came = add_file(mut a.project,move p,e.k)
         seat_brains(mut a)
-        finish_step(mut a,move forward,move back,"Add file")
+        finish_step(mut a,came.forward.clone(),came.back.clone(),"Add file")
         a.panel = "brains"
         a.side.last = "brains"
-        say(mut a,"Added ${file_title(a.project,a.project.brains[n].asset)}")
+        // A map with a mode on it is two files, and often only the mode is wanted.
+        if came.files.len() == 2 { a.came = came.files.clone(); a.dialog = "came" }
+        let names = if came.named == 0 { "" } else { "${came.named} ${if came.named == 1 { "brain" } else { "brains" }} got ${if came.named == 1 { "its name" } else { "their names" }}" }
+        say(mut a,if came.files.is_empty() { if names == "" { "This is already here" } else { names } } else { "Added ${std.text.join(came.files," and ")}${if names == "" { "" } else { ". $names" }}" })
         return
     }
     if p.name == "" { p.name = e.k.clone() }

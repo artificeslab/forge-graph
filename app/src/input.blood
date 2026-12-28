@@ -39,7 +39,12 @@ pub fn step(mut a: App, c: Catalog, e: Event) {
         "heard" => heard(mut a,c,e.v)
         "told" => told(mut a,c,e.v)
         "lost" => { a.flying = false; a.beaten = a.now+2000; ask(mut a,"beat","\"after\":2000") }
-        "door" => { if a.door != e.k || a.door_state != e.v || a.own != (e.b == 1) { a.door = e.k.clone(); a.door_state = e.v.clone(); a.own = e.b == 1; a.stale = true } }
+        "door" => {
+            let part = e.v.split("\n")
+            let state = part.get_cloned(0) ?? ""
+            let go = part.get_cloned(1) ?? ""
+            if a.door != e.k || a.door_state != state || a.door_go != go || a.own != (e.b == 1) || a.lasting != e.shift { a.door = e.k.clone(); a.door_state = state; a.door_go = go; a.own = e.b == 1; a.lasting = e.shift; a.stale = true }
+        }
         "quiet" => { a.toast = ""; a.stale = true }
         _ => {}
     }
@@ -209,7 +214,8 @@ pub fn run(mut a: App, c: Catalog, k: str, v: str) {
         "ask" => { a.dialog = "ask"; return }
         "colors" => { a.colors = if rest == "halo" { "halo" } else { "plain" }; ask(mut a,"remember","\"colors\":\"${a.colors}\""); return }
         "look" => { ask(mut a,"look",""); return }
-        "public" => { a.door_state = if rest == "off" { "" } else { "Opening…" }; ask(mut a,"public","\"on\":${rest != "off"}"); return }
+        "public" => { a.door_state = if rest == "off" { "" } else { "Opening…" }; a.door_go = ""; ask(mut a,"public","\"on\":${rest != "off"},\"lasting\":${rest == "lasting"}"); return }
+        "door-go" => { ask(mut a,"visit","\"url\":${std.json.encode(a.door_go)}"); return }
         "copy-ai" => { ask(mut a,"copy","\"text\":${std.json.encode(ai_line(a))}"); say(mut a,"Copied"); return }
         "close" => { a.dialog = ""; a.adding = false; a.edit = Editor {}; return }
         "open" => { ask(mut a,"open",""); return }
@@ -240,6 +246,7 @@ pub fn run(mut a: App, c: Catalog, k: str, v: str) {
         "scope" => edit_name(mut a,tail(rest),"scope",rest.split(":").get_cloned(0) ?? "")
         "drop-name" => drop_name(mut a,rest)
         "drop-file" => drop_file(mut a,c,rest)
+        "only-mode" => { a.dialog = ""; if a.came.get_cloned(0) is .Some(map) { drop_file(mut a,c,map) } }
         "start" => edit_start(mut a,rest)
         "brain" => go_to_brain(mut a,std.num.parse_u64(rest) ?? 0)
         "go" => {

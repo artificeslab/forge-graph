@@ -67,8 +67,14 @@ pub struct Hall {
     /// What all projects take on disk, and the most they may.
     stored: u64 = 0
     most: u64
-    /// The link people elsewhere can open.
-    door: Door = Door {}
+    /// The links people elsewhere can open, and the address here that they lead to.
+    quick: Door = Door {}
+    lasting: Door = Door {}
+    at: str = ""
+    /// The server asked how they are.
+    ask: bool = false
+    /// All this is ending.
+    over: bool = false
     fresh: Fresh = Fresh {}
     /// The server is to end, and to be started again.
     stop: bool = false

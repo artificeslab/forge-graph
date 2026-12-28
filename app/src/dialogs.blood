@@ -8,6 +8,7 @@ priv fn dialog_html(a: App) -> str {
         "ask" => ask_html(a)
         "share" => share_html(a)
         "waypoint" => waypoint_html(a)
+        "came" => came_html(a)
         "keys" => keys_html()
         "settings" => settings_html(a)
         "name" => name_html(a)
@@ -23,6 +24,31 @@ priv fn waypoint_html(a: App) -> str {
     kit.dialog(if a.adding { "Add a map or mode" } else { "Load from Waypoint" },body)
 }
 
+/// A map brought a mode with it.
+priv fn came_html(a: App) -> str {
+    if a.came.len() != 2 { return "" }
+    kit.dialog("Added","<p>This map has a mode on it, <strong>${kit.esc(a.came[1])}</strong>. Both are here now.</p><div class='line'>${kit.button("only-mode","flag","Keep only the mode",kit.Look { style:"quiet" })}<span class='grow'></span>${kit.button("close","","Keep both",kit.Look { style:"primary" })}</div>")
+}
+
+/// The link for people elsewhere, for the one who runs the server.
+priv fn door_html(a: App) -> str {
+    if !a.own {
+        if !is_near(a.host) || a.door != "" { return "" }
+        return "<small>${if is_home(a.host) { "Only this computer can open this link." } else { "Only people on your network can open this link." }}</small>"
+    }
+    let out = ""
+    if a.door != "" { out.push("<div class='line'><small class='grow'>${if a.lasting { "Anyone with it can edit. This address never changes. The first time, it can take a few minutes to work." } else { "Anyone with it can edit. It stays through updates, and ends when Forge graph or this computer is turned off." }}</small>${kit.button("public:off","x","Close it",kit.Look { style:"quiet" })}</div>") }
+    if a.lasting { return out }
+    if a.door_state.ends_with("…") {
+        out.push("<div class='line'><small class='grow'>${kit.esc(a.door_state)}</small>${if a.door == "" { kit.button("public:off","x","Cancel",kit.Look { style:"quiet" }) } else { "" }}${if a.door_go != "" { kit.button("door-go","arrow-square-out","Open Tailscale",kit.Look { style:"primary" }) } else { "" }}</div>")
+        return out
+    }
+    let why = if a.door_state != "" { a.door_state.clone() } else if a.door != "" { "" } else if is_home(a.host) { "Only this computer can open this link." } else { "Only people on your network can open this link." }
+    if why != "" { out.push("<small>${kit.esc(why)}</small>") }
+    out.push("<small>A permanent link never changes, so posts with it keep working after updates and restarts. It uses Tailscale, which is free.${if a.door == "" { " A quick link needs nothing, but ends when Forge graph is turned off." } else { "" }}</small><div class='line'><span class='grow'></span>${if a.door == "" { kit.button("public:on","globe","Quick link",kit.Look { style:"quiet" }) } else { "" }}${kit.button("public:lasting","link","Get a permanent link",kit.Look { style:if a.door == "" { "primary" } else { "action" } })}</div>")
+    out
+}
+
 priv fn share_html(a: App) -> str {
     let body = kit.field("me","Your name",a.me.name,"Guest")
     for q in a.people {
@@ -35,13 +61,7 @@ priv fn share_html(a: App) -> str {
         return kit.dialog("Share",body)
     }
     body.push("<div class='line'>${kit.field("room-link","Link",room_link(a),"").replace("class='field'","class='field grow'")}</div>")
-    if is_near(a.host) && a.door == "" {
-        let waits = a.door_state.ends_with("…")
-        let why = if a.door_state != "" { a.door_state.clone() } else if is_home(a.host) { "Only this computer can open this link." } else { "Only people on your network can open this link." }
-        body.push("<div class='line'><small class='grow'>${kit.esc(why)}</small>${if a.own { kit.button("public:on","globe","Get a public link",kit.Look { style:"primary", off:waits }) } else { "" }}</div>")
-    } else if a.own && a.door != "" {
-        body.push("<div class='line'><small class='grow'>Anyone with it can edit. It works until Forge graph stops, and the next one is different.</small>${kit.button("public:off","x","Close it",kit.Look { style:"quiet" })}</div>")
-    }
+    body.push(door_html(a))
     body.push("<div class='line'>${kit.button("leave","x","Leave",kit.Look { style:"quiet" })}<span class='grow'></span>${kit.button("copy-link","copy","Copy link",kit.Look { style:if is_near(a.host) && a.door == "" { "action" } else { "primary" } })}</div>")
     kit.dialog("Share",body)
 }

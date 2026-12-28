@@ -123,6 +123,9 @@ pub fn load(bytes: [u8], c: Catalog) -> Project fails { std.Malformed } {
     let graphs = Vec.new<std.json.Value>()
     let titles = Vec.new<str>()
     let kinds = Vec.new<str>()
+    // The brains of a mode built on the map, which is a file of its own here.
+    let mode = ""
+    let of_mode = Vec.new<bool>()
     let names = bindings_of(field(root,"variables"),field(root,"customEvents"))
     if root.is_null() {
         let stored = mvar(bytes)?
@@ -130,6 +133,14 @@ pub fn load(bytes: [u8], c: Catalog) -> Project fails { std.Malformed } {
         names.strings = stored.strings.clone()
         names.objects = object_names(stored,c.objects)
         for i in 0..stored.table.len()/2 { names.table.insert(stored.table[2*i],stored.table[2*i+1]) }
+        let prefab = mode_prefab(stored)
+        // A mode's own file is all one prefab, and has nothing to be told apart from.
+        if prefab >= 0 && stored.placed.any({ o => o.prefab != prefab }) {
+            let said = stored.prefabs[prefab.to_u64()]
+            mode = if said >= 0 && said < stored.strings.len().to_i64() { stored.strings[said.to_u64()].trim().clone() } else { "" }
+            // What Forge calls one that nobody named.
+            if mode == "" || mode == "Prefab" || mode.starts_with("Prefab ") { mode = "Mode on the map" }
+        }
         for id in stored.brains {
             let at = stored.placed.find_index({ o => id >= 0 && o.brain == id })
             let sort = if stored.placed.is_empty() { "" } else if at is .Some(i) && stored.placed[i].ty == MODE_BRAIN { "mode" } else { "script" }
@@ -139,6 +150,7 @@ pub fn load(bytes: [u8], c: Catalog) -> Project fails { std.Malformed } {
             if at is .Some(i) && given == "" && names.objects[i].starts_with(if sort == "mode" { "Mode Brain " } else { "Script Brain " }) { usual = names.objects[i].clone() }
             titles.push(if given == "" { usual } else { given })
             kinds.push(sort)
+            of_mode.push(mode != "" && at is .Some(i) && stored.placed[i].prefab == prefab)
         }
     } else if root.get_view("graphs") is .Some(list) {
         if !list.is_array() { fail std.Malformed { at:0 } }
@@ -159,7 +171,7 @@ pub fn load(bytes: [u8], c: Catalog) -> Project fails { std.Malformed } {
         if root.is_null() && b.nodes.is_empty() && graphs.len() > 1 { continue }
         if titles.get_cloned(i) is .Some(title) && title != "" { b.name = title }
         if kinds.get_cloned(i) is .Some(kind) && kind != "" { b.kind = kind }
-        b.asset = assets.lookup(read(graphs[i],"assetId")) ?? ""
+        b.asset = if of_mode.get_cloned(i) ?? false { mode.clone() } else { assets.lookup(read(graphs[i],"assetId")) ?? "" }
         if !ids.insert(b.id.clone()) { b.id = "${b.id}-${i+1}" }
         p.brains.push(move b)
     }

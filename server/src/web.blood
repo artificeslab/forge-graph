@@ -49,7 +49,7 @@ priv fn is_own(req: http.Request) -> bool {
 /// The address people elsewhere can use, or "" when there's none that's known.
 priv fn open_url(hall: std.sync.Shared<std.sync.Mutex<Hall>>, conf: Conf) -> str {
     if conf.url != "" { return if conf.url.ends_with("/") { conf.url.clone() } else { "${conf.url}/" } }
-    std.sync.Shared.with_mutex(hall,{ mut h => h.door.url.clone() })
+    std.sync.Shared.with_mutex(hall,{ mut h => if h.lasting.url != "" { h.lasting.url.clone() } else { h.quick.url.clone() } })
 }
 
 /// Where this is, as the one asking sees it. A proxy says how it was asked. What's asked for
@@ -249,10 +249,13 @@ pub layer Quick(hall: std.sync.Shared<std.sync.Mutex<Hall>>, conf: Conf, site: S
             }
             4 => asset(site,first)
             5 => {
-                let door = std.sync.Shared.with_mutex(hall,{ mut h => h.door.clone() })
+                let own = is_own(req) && conf.url == ""
+                // What's being done about the lasting one, and else about the quick one.
+                let door = std.sync.Shared.with_mutex(hall,{ mut h => if h.lasting.wanted || h.lasting.state != "" { h.lasting.clone() } else { h.quick.clone() } })
+                let lasting = std.sync.Shared.with_mutex(hall,{ mut h => h.lasting.url != "" })
                 let fresh = std.sync.Shared.with_mutex(hall,{ mut h => h.fresh.clone() })
                 let news = if is_own(req) && fresh.next != "" { ",\"next\":${std.json.encode(fresh.next)},\"can\":${conf.can},\"update\":${std.json.encode(fresh.state)}" } else { "" }
-                json(200,"{\"release\":\"$VERSION\",\"looking\":${fresh.look}$news,\"version\":\"${site.version}\",\"model\":${conf.model},\"url\":${std.json.encode(open_url(hall,conf))},\"state\":${std.json.encode(door.state)},\"own\":${is_own(req) && conf.url == ""}}")
+                json(200,"{\"release\":\"$VERSION\",\"looking\":${fresh.look}$news,\"version\":\"${site.version}\",\"model\":${conf.model},\"url\":${std.json.encode(open_url(hall,conf))},\"lasting\":$lasting,\"state\":${std.json.encode(if own { door.state } else { "" })},\"go\":${std.json.encode(if own { door.go } else { "" })},\"own\":$own}")
             }
             16 => if std.sync.Shared.with_mutex(hall,{ mut h => find_room(mut h,first,now).is_some() }) { http.Response.text(200,ai_page("${seen_at(req,conf)}p/$first/ai")).with_content_type("text/plain; charset=utf-8").with_header("Cache-Control","no-store") } else { http.Response.text(404,"There is no such project") }
             6 => {
@@ -284,7 +287,16 @@ pub layer Quick(hall: std.sync.Shared<std.sync.Mutex<Hall>>, conf: Conf, site: S
                     // Only whoever runs the server opens it to the world.
                     if !is_own(req) || conf.url != "" { return .Reply(json(403,error("Only the computer that runs the server can do that"))) }
                     let on = !text.contains("\"on\":false")
-                    std.sync.Shared.with_mutex(hall,{ mut h => h.door.wanted = on; if on && h.door.url == "" { h.door.state = "Opening…" } })
+                    let lasting = text.contains("\"lasting\":true")
+                    let kept = "${conf.root}/lasting"
+                    std.sync.Shared.with_mutex(hall,{ mut h =>
+                        // Closing is of both.
+                        if !on || !lasting { h.lasting.wanted = false; h.lasting.state = ""; h.lasting.go = "" }
+                        if !on { h.quick.wanted = false; h.quick.url = ""; h.quick.state = ""; h.lasting.url = "" }
+                        else if lasting { h.lasting.wanted = true; if h.lasting.url == "" { h.lasting.state = "Opening…" } }
+                        else { h.quick.wanted = true; if h.quick.url == "" { h.quick.state = "Opening…" } }
+                    })
+                    if !on { let _ = try std.sys.Fs.remove(kept) }
                     return .Reply(json(200,"{}"))
                 }
                 plain(quick(hall,conf,text))

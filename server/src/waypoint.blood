@@ -119,7 +119,7 @@ priv fn kept_at(dir: str, id: str) -> Option<Kept> needs { std.sys.Fs } {
 }
 
 /// Which reading of the game's files made what's kept. A new one makes them all again.
-priv const MADE: str = ".2"
+priv const MADE: str = ".3"
 
 /// The scripts at a link. `have` is the version a page got from here, so then there's only
 /// something to give when a newer one is out; `fresh` looks for one before giving what's kept.

@@ -36,21 +36,35 @@ PORT=9000 ./forge-graph
 
 ## Let people in
 
-At first, only your own computer can open it. To share a project, choose **Share**, then **Get a public link**. You don't need an
-account, a domain or open ports. It uses Cloudflare's free quick tunnels: the first time, it downloads their program, about 50 MB,
-and keeps it in the `data` folder. Only the computer that runs the server has the button.
+At first, only your own computer can open it. Open a project on the computer that runs the server and choose **Share**. There
+are two kinds of link, and neither needs a domain or open ports.
 
-The link works until you stop the server, and the next one is different, so links you posted before stop working. Cloudflare
-promises nothing about how long a free one stays up. Put `PUBLIC_LINK=on` in the settings to open one each time it starts.
+**Get a permanent link** gives your computer an address that never changes. Links you post keep working after updates, after
+restarts and after the computer was off, whenever Forge graph is running. It uses [Tailscale](https://tailscale.com/download),
+which is free. You do this once:
 
-For links that keep working, use your own domain. **On Windows**, get [Caddy](https://caddyserver.com/download) for Windows, point the domain at your PC, open
+1. Install Tailscale on that computer and sign in.
+2. Choose **Get a permanent link**. Tailscale asks if the computer may have a public address. Choose **Open Tailscale** and agree.
+3. The link appears in **Share**. It can take a few minutes before it opens for others the first time.
+
+The address is your computer's name in Tailscale, such as `https://my-pc.tail1234.ts.net`. Change the name there first if you don't
+want people to see it, and don't change it later. The people who open the link don't need Tailscale. On Linux, run
+`sudo tailscale set --operator=$USER` once if it says it needs permission.
+
+**Quick link** needs no account. It uses Cloudflare's free quick tunnels: the first time, it downloads their program, about 50 MB,
+and keeps it in the `data` folder. The link stays the same through updates. It ends when Forge graph or the computer is turned
+off, or if Cloudflare drops it, and the next one is different. Use it to show someone a script now, not for posts that should last.
+
+Your own domain also works. **On Windows**, get [Caddy](https://caddyserver.com/download) for Windows, point the domain at your PC, open
 ports 80 and 443, and run:
 
 ```bat
 caddy reverse-proxy --from graph.example.com --to localhost:8080
 ```
 
-With Docker, the `https` profile above does it for you.
+With Docker, the `https` profile above does it for you. For a permanent link without a domain, install Tailscale on the computer
+that runs Docker and run `tailscale funnel --bg 8080`. Put the address it prints in `.env` as `URL=https://…`, and run
+`docker compose up -d` again.
 
 ## Settings
 
@@ -63,7 +77,7 @@ a file called `.env` beside `compose.yaml`.
 | `PORT` | Where it listens | `8080` |
 | `HOST` | The one address it listens on, like `127.0.0.1` behind a proxy | all of them |
 | `DATA` | The folder projects are kept in. Copy it to back up | `data` beside the program |
-| `PUBLIC_LINK` | `on` makes a public link each time it starts | off |
+| `PUBLIC_LINK` | `permanent` or `on` opens that link or a quick one when it starts. A permanent link you made opens again without this | off |
 | `URL` | Its public address, when links come out wrong | what the browser asked for |
 | `UPDATES` | `auto` updates by itself, `off` never looks | asks you |
 | `BOT_KEY` | A secret bots must send. Set it if the server is public | none |
@@ -81,7 +95,7 @@ to show them; without them there are dots.
 **Windows, and Linux without Docker:** when a new version is out, the page says so on the computer that runs the server. Choose
 **Update**. It downloads the release, checks it, and starts again in the same window, in a few seconds. Your projects, settings,
 icons and sounds stay, and open pages ask to refresh. If anything is wrong with the download, nothing changes.
-A link from **Get a public link** stops when it starts again, so make a new one after.
+Public links stay open and keep their address. Only the update to 0.5 from an older version ends a quick link.
 
 **Check for updates** in the menu looks right away. With `UPDATES=auto` in the settings it updates by itself when nobody is in a project, which suits a server you don't sit at.
 `UPDATES=off` never looks for new versions.

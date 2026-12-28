@@ -1,0 +1,112 @@
+namespace server
+
+//! `forge-graph doors`: a process that keeps the public links, and what it and the server say to
+//! each other, a line at a time through keep_running. A server and doors of different versions
+//! meet at an update, so a line keeps its meaning.
+//!
+//!     want <TAB> quick|lasting <TAB> 1|0 <TAB> address     the server wants one open, or closed
+//!     tell                                                 the server is new and asks how they are
+//!     door <TAB> quick|lasting <TAB> 1|0 <TAB> url <TAB> state <TAB> go
+
+priv fn door_name(lasting: bool) -> str { if lasting { "lasting" } else { "quick" } }
+priv fn door_line(lasting: bool, d: Door) -> str { "door\t${door_name(lasting)}\t${if d.wanted { "1" } else { "0" }}\t${d.url}\t${d.state.replace("\t"," ").replace("\n"," ")}\t${d.go}\n" }
+
+/// Take in what the other side said, in whichever of the two this is.
+priv fn hear_door(mut h: Hall, line: str) {
+    let part = line.trim_end().split("\t")
+    let word = part.get_cloned(0) ?? ""
+    let lasting = part.get_cloned(1) == .Some("lasting")
+    let wanted = part.get_cloned(2) == .Some("1")
+    if word == "want" && part.len() >= 4 {
+        h.at = part[3].clone()
+        // Said again even when nothing changes by it: whoever wants it may be new.
+        h.ask = true
+        if lasting { h.lasting.wanted = wanted } else { h.quick.wanted = wanted }
+        // Closed is said at once, though the closing takes a moment.
+        if !wanted { if lasting { h.lasting = Door {} } else { h.quick = Door {} } }
+    }
+    if word == "door" && part.len() >= 4 {
+        let d = Door { wanted, told:wanted, url:part[3].clone(), state:part.get_cloned(4) ?? "", go:part.get_cloned(5) ?? "" }
+        // An answer from before the last wish isn't one to it.
+        if lasting { if h.lasting.wanted == h.lasting.told { h.lasting = d } } else { if h.quick.wanted == h.quick.told { h.quick = d } }
+    }
+}
+
+test "the server and the doors understand each other" {
+    let doors = Hall { root:"", most:0 }
+    let server = Hall { root:"", most:0, at:"127.0.0.1:8080" }
+    hear_door(mut doors,"want\tlasting\t1\t127.0.0.1:8080\n")
+    assert doors.lasting.wanted && !doors.quick.wanted && doors.at == "127.0.0.1:8080"
+    doors.lasting.go = "https://a.b/c"
+    doors.lasting.state = "Sign in…"
+    hear_door(mut server,door_line(true,doors.lasting))
+    assert server.lasting.wanted && server.lasting.told && server.lasting.go == "https://a.b/c" && server.lasting.state == "Sign in…" && server.lasting.url == ""
+    // Closed here while an older word was on its way.
+    server.lasting.wanted = false
+    hear_door(mut server,door_line(true,doors.lasting))
+    assert !server.lasting.wanted
+}
+
+/// Whole lines out of what has come so far.
+priv fn lines_of(mut got: std.bytes.Bytes) -> Vec<str> {
+    let text = got.to_str() ?? ""
+    let out = Vec.new<str>()
+    let .Some(end) = (try text.rfind("\n")).ok() else { return out }
+    for l in text[0..end].lines() { if l != "" { out.push("$l\n") } }
+    let left = text[end+1..text.len()].clone()
+    got = std.bytes.Bytes.new()
+    got.push_str(left)
+    out
+}
+
+/// Hear the other side until its end, which is the end of this too.
+pub fn hear_doors(hall: std.sync.Shared<std.sync.Mutex<Hall>>) needs { std.sys.Stdio } {
+    let got = std.bytes.Bytes.new()
+    loop {
+        let n: Option<u64> = try std.sys.Stdio.read_in(mut got)
+        if (n ?? 0) == 0 { break }
+        for line in lines_of(mut got) { std.sync.Shared.with_mutex(hall,{ mut h => if line == "tell\n" { h.ask = true } else { hear_door(mut h,line) } }) }
+    }
+    std.sync.Shared.with_mutex(hall,{ mut h => h.over = true; h.stop = true })
+}
+
+/// Tell the doors what the server wants of them, until it stops.
+pub fn tell_doors(hall: std.sync.Shared<std.sync.Mutex<Hall>>) needs { std.sys.Stdio, std.sys.Clock } {
+    let _ = try std.sys.Stdio.write_out("tell\n")
+    // They answer first, as what they have open is wanted.
+    std.sys.Clock.sleep(std.time.millis(700))
+    while !is_over(hall) {
+        let news = std.sync.Shared.with_mutex(hall,{ mut h =>
+            let out = ""
+            for lasting in [false,true] {
+                let d = if lasting { h.lasting.clone() } else { h.quick.clone() }
+                if d.wanted == d.told { continue }
+                if lasting { h.lasting.told = d.wanted } else { h.quick.told = d.wanted }
+                out.push("want\t${door_name(lasting)}\t${if d.wanted { "1" } else { "0" }}\t${h.at}\n")
+            }
+            out
+        })
+        if news != "" { let _ = try std.sys.Stdio.write_out(news) }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+}
+
+/// Keep the doors, and say how they are when that changes or is asked.
+pub fn keep_doors(root: str) needs { std.sys.Host, std.tasks.Tasks } {
+    let hall = std.sync.Shared.new_mutex(Hall { root:root.clone(), most:0 })
+    defer std.sync.Shared.release_mutex(move hall)
+    scope {
+        let ears = fork { hear_doors(hall) }
+        let quick = fork { keep_quick(hall,root) }
+        let lasting = fork { keep_lasting(hall,root) }
+        let last = ""
+        while !is_over(hall) {
+            let (now,ask) = std.sync.Shared.with_mutex(hall,{ mut h => let ask = h.ask; h.ask = false; ("${door_line(false,h.quick)}${door_line(true,h.lasting)}",ask) })
+            if ask || now != last { let _ = try std.sys.Stdio.write_out(now); last = now }
+            std.sys.Clock.sleep(std.time.millis(200))
+        }
+        quick.join_ok()
+        lasting.join_ok()
+        ears.join_ok()
+    }
+}

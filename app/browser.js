@@ -193,7 +193,7 @@ function act(a) {
     case 'sync': me = a.body.me.id; post(a.body).then(r => now('heard', {v: JSON.stringify(r)}), () => now('lost')); break;
     case 'answer': post({op: 'ask', room, comment: a.comment}, 'work').catch(fail); break;
     case 'look': look().catch(fail); break;
-    case 'public': post({op: 'public', on: a.on}).then(follow).catch(fail); break;
+    case 'public': post({op: 'public', on: a.on, lasting: a.lasting}).then(follow).catch(fail); break;
     case 'frame': soon(); break;
     case 'beat': beatIn(a.after); break;
   }
@@ -367,7 +367,7 @@ setInterval(() => { if (stream?.readyState === EventSource.CLOSED) listen(); }, 
 async function watch() {
   const v = await fetch(base + 'version', {cache: 'no-store'}).then(r => r.json()).catch(() => null);
   if (!v) return null;
-  now('door', {k: v.url, v: v.state, b: +!!v.own});
+  now('door', {k: v.url, v: v.state + '\n' + (v.go ?? ''), b: +!!v.own, shift: !!v.lasting});
   if (v.version !== VERSION && watch.seen !== v.version) { watch.seen = v.version; $('#update').hidden = false; }
   if (v.next && !watch.later && !updating) {
     const bar = $('#fresh'), [, , go] = bar.children;
@@ -406,8 +406,10 @@ async function update() {
   stop('It didn’t start again. Look at its window.');
 }
 // While a public link is being made, what the server says of it.
+let following = 0;
 async function follow() {
-  for (;;) { const v = await watch(); if (!v || v.url || !v.state.endsWith('…')) return; await new Promise(done => setTimeout(done, 700)); }
+  // One at a time: the newest wish.
+  for (const mine = ++following; mine === following;) { const v = await watch(); if (v && !v.state.endsWith('…')) return; await new Promise(done => setTimeout(done, 700)); }
 }
 
 async function join() {

@@ -186,9 +186,15 @@ pub struct App {
     /// the computer it runs on, which may ask for one.
     door: str = ""
     door_state: str = ""
+    /// Where the one who runs the server has something to do for it.
+    door_go: str = ""
+    /// The address is always the same.
+    lasting: bool = false
     own: bool = false
     /// The next file opened goes in this project beside what's there.
     adding: bool = false
+    /// The map and the mode that just came from one file.
+    came: Vec<str> = []
     acts: Vec<str> = []
 }
 

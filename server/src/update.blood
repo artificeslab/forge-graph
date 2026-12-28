@@ -5,7 +5,7 @@ namespace server
 //! files, and ends in a way that has it started again.
 
 /// This version.
-pub const VERSION: str = "0.4.1"
+pub const VERSION: str = "0.5"
 priv const RELEASES: str = "https://github.com/artificeslab/forge-graph/releases"
 /// How the program ends to be started again, as the new one.
 pub const AGAIN: u8 = 75
@@ -182,7 +182,7 @@ pub fn keep_fresh(hall: std.sync.Shared<std.sync.Mutex<Hall>>, run: str, home: s
     let from = releases(said)
     let looked: u64 = 0
     loop {
-        let (over,wanted,known,busy,asked) = std.sync.Shared.with_mutex(hall,{ mut h => (h.door.over || h.stop,h.fresh.wanted,h.fresh.next.clone(),h.rooms.any({ r => !r.here.is_empty() }),h.fresh.look) })
+        let (over,wanted,known,busy,asked) = std.sync.Shared.with_mutex(hall,{ mut h => (h.over || h.stop,h.fresh.wanted,h.fresh.next.clone(),h.rooms.any({ r => !r.here.is_empty() }),h.fresh.look) })
         if over { return }
         let now = std.sys.Clock.now()
         if from != "" && (looked == 0 || asked || now > looked+LOOK_NS) {

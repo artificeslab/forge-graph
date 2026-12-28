@@ -1,0 +1,108 @@
+namespace server
+
+//! A link that's always the same, also after the computer was off: Tailscale's Funnel gives a
+//! computer a free https address of its own. Tailscale has to be installed and signed in, and its
+//! owner agrees to Funnel once; until then the page says what's next and where, and this waits.
+
+/// The ways Tailscale's program is called.
+priv const PLACES: [str; 2] = ["tailscale","C:/Program Files/Tailscale/tailscale.exe"]
+/// The ports it may use, the plain one first.
+priv const PORTS: [str; 3] = ["443","8443","10000"]
+
+/// How things are with Tailscale: whether it's here and running, and where to sign in.
+priv fn standing(program: str) -> (bool,bool,str) needs { std.sys.Process } {
+    let got: Option<std.sys.Output> = try std.sys.Process.run(heard(std.sys.argv_command([program.clone(),"status","--json"])))
+    let .Some(o) = got else { return (false,false,"") }
+    let v = std.json.Value.parse(o.stdout) ?? .Null
+    let state = read(v,"BackendState")
+    (state != "",state == "Running",read(v,"AuthURL"))
+}
+
+/// The address in what Funnel says when it's open.
+priv fn funnel_url(said: str) -> str {
+    for line in said.lines() {
+        let l = line.trim()
+        if l.starts_with("https://") && l.contains(".ts.net") { return if l.ends_with("/") { l.clone() } else { "$l/" } }
+    }
+    ""
+}
+
+/// The page where Funnel is agreed to.
+priv fn consent_url(said: str) -> str {
+    for line in said.lines() { let l = line.trim(); if l.starts_with("https://login.tailscale.com/") { return l.clone() } }
+    ""
+}
+
+/// Why it ended, in words for the one who runs the server.
+priv fn funnel_fault(said: str) -> str {
+    if said.contains("--operator") || said.contains("ccess denied") { return "Tailscale needs permission. Run this once: sudo tailscale set --operator=$$USER" }
+    let last = ""
+    for line in said.lines() { if line.trim() != "" { last = line.trim().clone() } }
+    if last == "" { "Tailscale couldn't open the link" } else { "Tailscale: $last" }
+}
+
+test "what Tailscale says is understood" {
+    let ask = "\nFunnel is not enabled on your tailnet.\nTo enable, visit:\n\n         https://login.tailscale.com/f/funnel?node=abc\n\n"
+    assert funnel_url(ask) == "" && consent_url(ask) == "https://login.tailscale.com/f/funnel?node=abc"
+    let open = "Available on the internet:\n\nhttps://my-pc.tail1.ts.net/\n|-- proxy http://127.0.0.1:8080\n\nPress Ctrl+C to exit.\n"
+    assert funnel_url(open) == "https://my-pc.tail1.ts.net/" && consent_url(open) == ""
+    assert funnel_url("https://my-pc.tail1.ts.net:8443\n") == "https://my-pc.tail1.ts.net:8443/"
+    assert funnel_fault("sending serve config: Access denied: serve config denied\n\nUse 'sudo tailscale funnel 1'").contains("--operator")
+    assert funnel_fault("error: no\n") == "Tailscale: error: no"
+}
+
+/// Wait, but not past the end or a change of mind.
+priv fn rest(hall: std.sync.Shared<std.sync.Mutex<Hall>>, at: str, seconds: u64) needs { std.sys.Clock } {
+    for _ in 0..seconds*4 { if !wants_door(hall,true,at) { return }; std.sys.Clock.sleep(std.time.millis(250)) }
+}
+
+/// Keep the lasting one as it's wanted, until this ends. Funnel runs only as long as this does,
+/// so nothing stays open to the world without the server; the address is the same next time.
+pub fn keep_lasting(hall: std.sync.Shared<std.sync.Mutex<Hall>>, root: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let port: u64 = 0
+    loop {
+        if is_over(hall) { return }
+        let at = std.sync.Shared.with_mutex(hall,{ mut h => h.at.clone() })
+        if !wants_door(hall,true,at) { std.sys.Clock.sleep(std.time.millis(300)); continue }
+        let program = ""
+        let ready = false
+        let sign = ""
+        for p in PLACES { if program == "" { let (here,running,page) = standing(p); if here { program = p.clone(); ready = running; sign = page } } }
+        if program == "" { tell_door(hall,true,"","Install Tailscale on this computer and sign in. The link opens by itself after that…","https://tailscale.com/download"); rest(hall,at,3); continue }
+        if !ready { tell_door(hall,true,"","Sign in to Tailscale on this computer. The link opens by itself after that…",sign); rest(hall,at,3); continue }
+        if std.sync.Shared.with_mutex(hall,{ mut h => !h.lasting.go.contains("/f/") }) { tell_door(hall,true,"","Opening…","") }
+        let cmd = std.sys.argv_command([program.clone(),"funnel","--yes","--https=${PORTS[port]}","http://$at"])
+        cmd.stdout = std.sys.Stream.Capture
+        cmd.stderr = std.sys.Stream.MergeStdout
+        let started: Option<std.sys.PipeChild> = try std.sys.spawn_stdin(cmd)
+        let .Some(child) = started else { give_up(hall,true,"Couldn't start Tailscale"); continue }
+        let said = ""
+        let url = ""
+        let ask = ""
+        while wants_door(hall,true,at) {
+            let more = std.bytes.Bytes.new()
+            let read = try child.read_within(mut more,500000000)
+            if read is .Ok(n) && n == 0 { break }
+            if url != "" { continue }
+            said.push(more.to_str() ?? "")
+            url = funnel_url(said)
+            if url != "" {
+                tell_door(hall,true,url,"","")
+                // Wanted again the next time the server starts.
+                let _: Option<()> = try std.sys.write_text("$root/lasting","$url\n")
+                std.sys.Stdio.eprintln("Anyone can open it at $url")
+            } else if ask == "" {
+                ask = consent_url(said)
+                if ask != "" { tell_door(hall,true,"","Tailscale needs your OK, once, to give this computer a public address. The link opens by itself after that…",ask) }
+            }
+        }
+        child.abort()
+        if !wants_door(hall,true,at) { if !is_over(hall) { tell_door(hall,true,"","","") }; port = 0; continue }
+        if url != "" { tell_door(hall,true,"","Opening again…",""); rest(hall,at,2); continue }
+        if ask != "" { rest(hall,at,8); continue }
+        // Something else of theirs is on that port.
+        if (said.contains("already") || said.contains("in use")) && port+1 < PORTS.len { port += 1; continue }
+        port = 0
+        give_up(hall,true,funnel_fault(said))
+    }
+}

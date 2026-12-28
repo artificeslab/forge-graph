@@ -3,7 +3,8 @@
 Find out why your Halo Infinite Forge script doesn't work, in a browser, with other people.
 
 Paste the Waypoint link of a map, mode or prefab. Its node graphs open, and a list says what's wrong with them and how to
-fix it. Add the mode a map is played with, and both are checked together. Send the page's link to someone and they're in the same graph with you. Nobody makes an account.
+fix it. Add the mode a map is played with, and both are checked together. A map with your mode's prefab on it brings the mode too, with
+the names of its brains. Send the page's link to someone and they're in the same graph with you. Nobody makes an account.
 
 ![A script open in Forge graph, with a problem explained beside it](docs/screenshot.png)
 
@@ -56,8 +57,9 @@ Without a domain, `docker compose up -d` is enough.
 **To update**, choose **Update** when the page says a new version is out. It takes a few seconds and keeps your projects and
 settings. With Docker, run `docker compose pull && docker compose up -d`.
 
-**To let people in**, choose **Share**, then **Get a public link**. It needs no account, domain or open ports. The link lasts until you
-stop the server. For one that lasts, use your own domain.
+**To let people in**, choose **Share**, then **Get a permanent link**. Its address never changes, so links posted in your
+Discord keep working after updates and restarts. It needs no domain or open ports, only a free Tailscale account for whoever hosts.
+**Quick link** needs no account, and lasts until you turn Forge graph off.
 
 The [hosting guide](host/README.md) has the settings, your own domain, updates and backups.
 

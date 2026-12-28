@@ -58,3 +58,32 @@ test "two maps with one mode don't clash with each other" {
     let _ = add_file(mut p,mode,"The mode")
     assert !codes(p,0).contains("declared-twice") && codes(p,2).contains("declared-twice") && !codes(p,1).contains("elsewhere")
 }
+
+test "a mode takes the names of its brains from the map it was built on" {
+    let c = provide { std.sys.Host } { open_catalog(build_catalog()?) }
+    // The map as it's read: its own brain, and the mode's with the name it has in Forge.
+    let map = provide { std.sys.Host } { as_kind(EMPTY_MAP,"script")? }
+    let mode = provide { std.sys.Host } { as_kind(FULL_MODE,"mode")? }
+    mode.brains[0].name = "Mode Brain 1"
+    let whole = map.clone()
+    let _ = add_file(mut whole,mode.clone(),"Boss mode")
+    whole.brains[1].name = "Kills and bosses"
+    let kept = save(whole)
+
+    let a = App.fresh(1)
+    provide { std.sys.Host } { open_project(mut a,mode.clone()) }
+    a.adding = true
+    take_file(mut a,c,std.bytes.of_str(kept.clone()),Event { t:"load", k:"My map" })
+    assert a.project.brains[0].name == "Kills and bosses" && a.project.brains.len() == 2 && a.dialog != "came"
+    undo(mut a,c)
+    assert a.project.brains.len() == 1 && a.project.brains[0].name == "Mode Brain 1"
+
+    // With nothing of it here, both come and the map can go again.
+    let b = App.fresh(1)
+    provide { std.sys.Host } { open_project(mut b,as_kind("e on-round-start","script")?) }
+    b.adding = true
+    take_file(mut b,c,std.bytes.of_str(kept),Event { t:"load", k:"My map" })
+    assert b.dialog == "came" && b.came.len() == 2 && b.project.brains.len() == 3
+    run(mut b,c,"only-mode","")
+    assert [ q.name.clone() for q in b.project.brains if q.kind == "mode" ] == ["Kills and bosses"] && b.project.brains.len() == 2
+}

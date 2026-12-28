@@ -1,19 +1,27 @@
 namespace server
 
-//! A link people anywhere can open, for a server on someone's own computer: a free Cloudflare
-//! tunnel, which needs no account. Its program is fetched the first time it's asked for and kept
-//! with the projects. The address is a new one each time, and goes when the server stops.
+//! A link people anywhere can open, for a server on someone's own computer. There are two kinds.
+//!
+//! The quick one is a free Cloudflare tunnel, which needs no account. Its program is fetched the
+//! first time it's asked for and kept with the projects. The address is a new one each time.
+//!
+//! The lasting one is Tailscale's Funnel (lasting.blood), whose address is always the same.
+//!
+//! Neither is the server's own: `forge-graph doors` keeps them, so they stay open while the
+//! server is replaced by a new version of itself. keep_running passes what they say to each other.
 
-/// What the page is told of it.
+/// What the page is told of one.
 pub struct Door {
     /// Someone wants it open.
     wanted: bool = false
-    /// The server is stopping.
-    over: bool = false
     /// Where it is, once people can use it: `https://….trycloudflare.com/`.
     url: str = ""
     /// What it's doing, or why it couldn't.
     state: str = ""
+    /// A page where the one who runs the server has something to do first.
+    go: str = ""
+    /// What the other side was last told to want.
+    told: bool = false
 }
 
 priv const FROM: str = "https://github.com/cloudflare/cloudflared/releases/latest/download"
@@ -43,8 +51,19 @@ test "a tunnel's address is read once people can use it" {
     assert tunnel_url(log) == "" && tunnel_url("${log}{\"message\":\"Registered tunnel connection\"}") == "https://big-red-door-one.trycloudflare.com/"
 }
 
-priv fn tell_door(hall: std.sync.Shared<std.sync.Mutex<Hall>>, url: str, state: str) { std.sync.Shared.with_mutex(hall,{ mut h => h.door.url = url.clone(); h.door.state = state.clone() }) }
-priv fn wants_door(hall: std.sync.Shared<std.sync.Mutex<Hall>>) -> bool { std.sync.Shared.with_mutex(hall,{ mut h => h.door.wanted && !h.door.over }) }
+/// Say how one of the two is. `on` is whether it's still wanted.
+priv fn say_door(hall: std.sync.Shared<std.sync.Mutex<Hall>>, lasting: bool, url: str, state: str, go: str, on: bool) {
+    std.sync.Shared.with_mutex(hall,{ mut h =>
+        let was = if lasting { h.lasting.clone() } else { h.quick.clone() }
+        let d = Door { wanted:was.wanted && on, told:was.told, url:url.clone(), state:state.clone(), go:go.clone() }
+        if lasting { h.lasting = d } else { h.quick = d }
+    })
+}
+priv fn tell_door(hall: std.sync.Shared<std.sync.Mutex<Hall>>, lasting: bool, url: str, state: str, go: str) { say_door(hall,lasting,url,state,go,true) }
+/// It couldn't be opened, and isn't tried again until someone asks.
+priv fn give_up(hall: std.sync.Shared<std.sync.Mutex<Hall>>, lasting: bool, why: str) { say_door(hall,lasting,"",why,"",false) }
+priv fn wants_door(hall: std.sync.Shared<std.sync.Mutex<Hall>>, lasting: bool, at: str) -> bool { std.sync.Shared.with_mutex(hall,{ mut h => !h.over && h.at == at && (if lasting { h.lasting.wanted } else { h.quick.wanted }) }) }
+priv fn is_over(hall: std.sync.Shared<std.sync.Mutex<Hall>>) -> bool { std.sync.Shared.with_mutex(hall,{ mut h => h.over }) }
 
 /// Fetch the tunnel's program, whole or not at all. Why not, or "".
 priv fn fetch_tunnel(path: str) -> str needs { std.sys.Fs, std.sys.Process } {
@@ -63,30 +82,40 @@ priv fn fetch_tunnel(path: str) -> str needs { std.sys.Fs, std.sys.Process } {
     if moved.is_none() { "Couldn't save the tunnel" } else { "" }
 }
 
-/// Keep the door as it's wanted, until the server stops.
-pub fn keep_door(hall: std.sync.Shared<std.sync.Mutex<Hall>>, root: str, at: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+/// Whether an address of Cloudflare's opens this server. It's asked of Cloudflare without looking
+/// the name up, as a name that isn't known yet would be remembered as missing.
+priv fn leads_here(url: str) -> bool needs { std.sys.Process } {
+    let cmd = heard(std.sys.argv_command(["curl","-q","--fail","--silent","--max-time","5","--connect-to","::trycloudflare.com:443","--","${url}version"]))
+    cmd.stderr = std.sys.Stream.Null
+    let got: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    if got is .Some(o) { o.stdout.contains("\"release\"") } else { false }
+}
+
+/// Keep the quick one as it's wanted, until this ends.
+pub fn keep_quick(hall: std.sync.Shared<std.sync.Mutex<Hall>>, root: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     let path = "$root/${tunnel_name()}"
     let log = "$root/tunnel.log"
     // Some networks let only the plainer way through, so it's tried when the usual one fails.
     let plain = false
     let fails: u64 = 0
     loop {
-        if std.sync.Shared.with_mutex(hall,{ mut h => h.door.over }) { return }
-        if !wants_door(hall) { std.sys.Clock.sleep(std.time.millis(300)); continue }
-        if !(std.sys.Fs.exists(path) ?? false) { tell_door(hall,"","Downloading, once. About 50 MB…") }
+        if is_over(hall) { return }
+        let at = std.sync.Shared.with_mutex(hall,{ mut h => h.at.clone() })
+        if !wants_door(hall,false,at) { std.sys.Clock.sleep(std.time.millis(300)); continue }
+        if !(std.sys.Fs.exists(path) ?? false) { tell_door(hall,false,"","Downloading, once. About 50 MB…","") }
         let why = fetch_tunnel(path)
-        if why != "" { std.sync.Shared.with_mutex(hall,{ mut h => h.door.wanted = false }); tell_door(hall,"",why); continue }
-        tell_door(hall,"","Opening…")
+        if why != "" { give_up(hall,false,why); continue }
+        tell_door(hall,false,"","Opening…","")
         let _ = try std.sys.Fs.remove(log)
         let cmd = std.sys.argv_command([path.clone(),"tunnel","--no-autoupdate","--protocol",if plain { "http2" } else { "auto" },"--url","http://$at","--logfile",log.clone()])
         cmd.stdout = std.sys.Stream.Capture
         cmd.stderr = std.sys.Stream.Null
         let started: Option<std.sys.PipeChild> = try std.sys.spawn_stdin(cmd)
-        let .Some(child) = started else { std.sync.Shared.with_mutex(hall,{ mut h => h.door.wanted = false }); tell_door(hall,"","Couldn't start the tunnel"); continue }
+        let .Some(child) = started else { give_up(hall,false,"Couldn't start the tunnel"); continue }
         let url = ""
         let rest = std.bytes.Bytes.new()
         let began = std.sys.Clock.now()
-        while wants_door(hall) {
+        while wants_door(hall,false,at) {
             // It says nothing here, so an end means it has stopped.
             let read = try child.read_within(mut rest,500000000)
             if read is .Ok(n) && n == 0 { break }
@@ -94,13 +123,20 @@ pub fn keep_door(hall: std.sync.Shared<std.sync.Mutex<Hall>>, root: str, at: str
             if std.sys.Clock.now() > began+40000000000 { break }
             let text: Option<str> = try std.sys.Fs.read_text(log)
             url = tunnel_url(text ?? "")
-            if url != "" { tell_door(hall,url,""); std.sys.Stdio.eprintln("Anyone can open it at $url until this stops") }
+            if url == "" { continue }
+            // Cloudflare can take a minute more before the address leads here.
+            tell_door(hall,false,"","Opening. This can take a minute…","")
+            let until = std.sys.Clock.now()+100000000000
+            while wants_door(hall,false,at) && std.sys.Clock.now() < until && !leads_here(url) { std.sys.Clock.sleep(std.time.millis(1500)) }
+            if !wants_door(hall,false,at) { break }
+            tell_door(hall,false,url,"","")
+            std.sys.Stdio.eprintln("Anyone can open it at $url until this stops")
         }
         child.abort()
-        if !wants_door(hall) { tell_door(hall,"",""); fails = 0; continue }
+        if !wants_door(hall,false,at) { tell_door(hall,false,"","",""); fails = 0; continue }
         if url == "" { plain = !plain; fails += 1 } else { fails = 0 }
-        if fails > 3 { std.sync.Shared.with_mutex(hall,{ mut h => h.door.wanted = false }); tell_door(hall,"","Cloudflare can't be reached from here. Try again later."); fails = 0; continue }
-        tell_door(hall,"","Opening again…")
+        if fails > 3 { give_up(hall,false,"Cloudflare can't be reached from here. Try again later."); fails = 0; continue }
+        tell_door(hall,false,"","Opening again…","")
         std.sys.Clock.sleep(std.time.millis(1500))
     }
 }
