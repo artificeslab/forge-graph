@@ -82,7 +82,7 @@ pub fn paint(mut a: App) -> Pen {
     let bad = worst(a.project,b)
     for i in 0..b.nodes.len() { if s.folded[i].is_none() { paint_node(mut p,a,v,b,i,bad[i]) } }
     for g in 0..b.groups.len() { if b.groups[g].collapsed { paint_group(mut p,a,v,b,s,g,bad) } }
-    paint_names(mut p,a,v,b,s)
+    paint_notes(mut p,a,v,b,s)
     for m in b.marks { paint_mark(mut p,a,v,m) }
     for c in b.comments { paint_comment(mut p,a,v,b,s,c) }
     paint_gesture(mut p,a,v,b,s)
@@ -232,29 +232,15 @@ priv fn paint_tie(mut p: Pen, a: App, v: View, t: Tie, c: Cable) {
 /// How far ahead of a picked tie its knob is, on the screen.
 priv const KNOB: f64 = 24.0
 
-// Names and notes that stay readable when the graph is far away.
-
-priv fn paint_names(mut p: Pen, a: App, v: View, b: Brain, s: Scene) {
+/// Notes, which stay readable when the graph is far away.
+priv fn paint_notes(mut p: Pen, a: App, v: View, b: Brain, s: Scene) {
     let taken = Vec.new<Rect>()
     for i in 0..b.nodes.len() {
         if s.folded[i].is_some() { continue }
         let n = b.nodes[i]
-        let y = v.y(n.y.to_f64())-5.0
-        // An event is named above itself until its own title can be read.
-        let small = if v.far > 0.0 && n.kind == "event" { v.far*std.num.clamp((9.5-far_title(n.title,n.w.to_f64(),n.h.to_f64()).1*v.cam.z)/1.5,0.0,1.0) } else { 0.0 }
-        if small > 0.0 {
-            let w = text_width(n.title,12.0,true)+20.0
-            let r = Rect { x:v.x(n.x.to_f64()), y:y-22.0, w, h:22.0 }
-            if v.sees(r) && !taken.any({ t => t.meets(r) }) {
-                draw_card(mut p,r,if a.colors == "halo" { halo_color(n) } else { node_color(n) },1.0,small)
-                draw_text(mut p,n.title,r.x+11.0,r.y+11.5,12.0,true,fade(TEXT,small),0.0,0.0)
-                taken.push(r)
-                y -= 26.0*small
-            }
-        }
         let .Some(own) = note_rect(n,v.cam.z) else { continue }
         let r = v.rect(own)
-        r.y = y-r.h+1.0-v.far
+        r.y = v.y(n.y.to_f64())-r.h-4.0-v.far
         if !v.sees(r) || taken.any({ t => t.meets(r) }) { continue }
         let tone = if n.tone == "" { 0x3fb2ffff } else { ink_color(n.tone) }
         let k = r.h/(own.h)*(own.h/(wrap(n.note,12.0,std.num.max(n.w.to_f64()/std.num.max(1.0,0.9/v.cam.z),220.0)-20.0).len().to_f64()*16.0+10.0))
