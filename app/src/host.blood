@@ -56,6 +56,7 @@ pub fn advance(mut d: Desk, events: [u8], file: [u8]) -> Shown {
         }
     }
     stir(mut d.app,d.catalog)
+    refresh_compare(mut d.app,d.catalog)
     if d.app.turned && (d.app.edit.kind != "" || d.app.finder.open) { d.app.stale = true }
     let out = Shown {}
     if d.app.stale {
@@ -83,7 +84,9 @@ pub fn keep(mut d: Desk) -> (str, str) {
     let place = "{\"me\":$name,\"at\":${d.app.at},\"camera\":[${k.x},${k.y},${k.z}],\"panel\":${std.json.encode(d.app.panel)},\"wide\":${d.app.side.wide.to_i64()}}"
     if d.app.room != "" || !d.app.unsaved { return (place,"") }
     d.app.unsaved = false
-    (place,save(d.app.project))
+    let now = save(d.app.project)
+    // How it was goes along when it isn't that any more. The page puts this in an object.
+    (place,if d.app.first == "" || d.app.first == now { now } else { "$now,\"first\":${d.app.first}" })
 }
 
 /// Open the bytes the page read: a kept session, a project, or a game file named `e.k`.
@@ -104,6 +107,7 @@ priv fn take_file(mut a: App, c: Catalog, file: [u8], e: Event) {
         a.dialog = ""
         let came = add_file(mut a.project,move p,e.k)
         seat_brains(mut a)
+        keep_first(mut a,c,came.forward)
         finish_step(mut a,came.forward.clone(),came.back.clone(),"Add file")
         a.panel = "brains"
         a.side.last = "brains"
@@ -116,6 +120,7 @@ priv fn take_file(mut a: App, c: Catalog, file: [u8], e: Event) {
     if p.name == "" { p.name = e.k.clone() }
     leave(mut a)
     open_project(mut a,move p)
+    if kept.get_view("first") is .Some(doc) { a.first = doc.encode() }
     if e.v == "kept" { look_again(mut a,kept) } else if e.v != "" { enter(mut a,e.v); if a.me.name == "" && a.dialog == "" { a.dialog = "name" } }
 }
 

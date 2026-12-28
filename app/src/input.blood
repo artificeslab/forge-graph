@@ -35,7 +35,7 @@ pub fn step(mut a: App, c: Catalog, e: Event) {
             if a.undo.is_empty() && a.room == "" { from_waypoint(mut a,e.v) } else { say(mut a,"A newer version is out. Load the link again to get it.") }
         }
         "fail" => { a.busy = ""; say(mut a,e.v) }
-        "entered" => { enter(mut a,e.v); if a.to_ask != "" { a.to_ask = ""; ask_here(mut a) } }
+        "entered" => { enter(mut a,e.v); send_changes(mut a,c); if a.to_ask != "" { a.to_ask = ""; ask_here(mut a) } }
         "beat" => { take_waiting(mut a,c); beat(mut a) }
         "heard" => heard(mut a,c,e.v)
         "told" => told(mut a,c,e.v)
@@ -176,6 +176,7 @@ priv fn typed_in(mut a: App, c: Catalog, e: Event) {
         }
         "who" => { a.me.who = e.v.clone(); a.me.color = INKS[(std.hash.xxh64(e.v,0)%6)].clone() }
         "model" => { a.model = true; a.stale = true }
+        "apart" => a.apart = e.v == "1"
         "visited" => { a.visited = std.json.decode<Vec<Visit>>(e.v) ?? []; a.stale = true }
         "me" => { a.me.name = if e.v.len() > 40 { a.me.name.clone() } else { e.v.clone() }; ask(mut a,"remember","\"name\":${std.json.encode(a.me.name)}") }
         _ => {}
@@ -258,7 +259,8 @@ pub fn run(mut a: App, c: Catalog, k: str, v: str) {
             if id != "" { go_to_node(mut a,id) }
         }
         "fix" => { let bits = rest.split(":"); if bits.len() == 3 { ask_fix(mut a,c,std.num.parse_u64(bits[0]) ?? 0,std.num.parse_u64(bits[1]) ?? 0,bits[2]) } }
-        "fix-all" => show_fix(mut a,c,Compare { label:"Fix all: ${kind_title(rest)}", code:rest, all:true })
+        "changes" => { let marked = a.mark != ""; show_changes(mut a,c,marked) }
+        "fix-all" => show_fix(mut a,c,Compare { label:"Fix all: ${kind_title(rest)}", code:rest, all:true, other:Camera {} })
         // One copy of repeated logic, all of it.
         "block" => {
             let g = std.num.parse_u64(rest.split(":").get_cloned(0) ?? "") ?? 0
@@ -352,9 +354,9 @@ pub fn run(mut a: App, c: Catalog, k: str, v: str) {
         "copy-case" => { ask(mut a,"copy","\"text\":${std.json.encode(prompt(a))}"); say(mut a,"Copied") }
         "copy-link" => { ask(mut a,"copy","\"text\":${std.json.encode(room_link(a))}"); say(mut a,"Copied") }
         "copy-connect" => { ask(mut a,"copy","\"text\":${std.json.encode(connect_line(a))}"); say(mut a,"Copied") }
-        "ask-model" => { if a.room != "" { ask_here(mut a) } else if a.question.trim() != "" { a.to_ask = "new"; a.busy = "Sharing…"; ask(mut a,"create","\"doc\":${save(a.project)}") } }
+        "ask-model" => { if a.room != "" { ask_here(mut a) } else if a.question.trim() != "" { a.to_ask = "new"; a.busy = "Sharing…"; ask(mut a,"create","\"doc\":${if a.first == "" { save(a.project) } else { a.first.clone() }}") } }
         "ask-thread" => { if a.room != "" && a.sel.len() == 1 && a.sel[0].starts_with("c:") { a.to_ask = a.sel[0][2..a.sel[0].len()].clone(); a.behind = true; say(mut a,"Asked the model") } }
-        "share" | "connect-model" => { a.busy = "Sharing…"; ask(mut a,"create","\"doc\":${save(a.project)}") }
+        "share" | "connect-model" => { a.busy = "Sharing…"; ask(mut a,"create","\"doc\":${if a.first == "" { save(a.project) } else { a.first.clone() }}") }
         "leave" => { leave(mut a) }
         _ => {}
     }

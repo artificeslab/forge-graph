@@ -1,0 +1,230 @@
+namespace scope
+
+//! Room for the nodes a fix adds. They go where someone tidy would put them: execution in one
+//! straight line, what feeds a node to its left and under that line, nothing over anything
+//! else. What comes after moves along to the right, with what feeds only it, as far as it has to.
+
+/// Between a new node and its neighbours.
+priv const ROOM: i64 = 48
+
+priv fn right_of(n: Node) -> i64 { n.x+n.w }
+priv fn step_up(v: i64) -> i64 { let s = snap(v); if s < v { s+GRID } else { s } }
+
+/// Place the nodes called `fresh`, whose wires are all in.
+priv fn make_room(mut b: Brain, fresh: Vec<str>) {
+    if fresh.is_empty() { return }
+    settle(mut b)
+    let new = [ fresh.contains(n.id) for n in b.nodes ]
+    let done = [ !x for x in new ]
+    let line = exec_lines(b,new)
+    // Those that begin something of their own go together, wherever there's a free place for all.
+    for i in 0..b.nodes.len() { if new[i] && !done[i] && b.nodes[i].kind == "event" { place_island(mut b,new,mut done,i) } }
+    // A declaration joins the others.
+    for i in 0..b.nodes.len() {
+        if !new[i] || done[i] || b.nodes[i].kind != "declaration" || b.wires.any({ w => w.whole && w.to == i }) { continue }
+        let last: Option<u64> = .None
+        for k in 0..b.nodes.len() { if done[k] && b.nodes[k].kind == "declaration" && (last is .Some(o) && (b.nodes[k].y,b.nodes[k].x) > (b.nodes[o].y,b.nodes[o].x) || last.is_none()) { last = .Some(k) } }
+        if last is .Some(o) { b.nodes[i].x = b.nodes[o].x; b.nodes[i].y = b.nodes[o].y+b.nodes[o].h+GRID*2 }
+        done[i] = true
+        b.nodes[i].y = free_below(b,done,i)
+    }
+    // Then along the wires, each after what feeds it.
+    for _ in 0..b.nodes.len() {
+        let next = [ i for i in 0..b.nodes.len() if new[i] && !done[i] && !b.wires.any({ w => w.whole && w.to == i && w.from != i && !done[w.from] }) ]
+        if next.is_empty() { next = [ i for i in 0..b.nodes.len() if !done[i] ] }
+        let .Some(i) = next.get_cloned(0) else { break }
+        place_after(mut b,new,done,line,i)
+        done[i] = true
+        shift_after(mut b,new,done,i)
+        b.nodes[i].y = free_below(b,done,i)
+    }
+    hold_frames(mut b,new)
+}
+
+/// The height of the line of execution each new node is on, where it's on one.
+priv fn exec_lines(b: Brain, new: Vec<bool>) -> Vec<Option<i64>> {
+    let out: Vec<Option<i64>> = [ if new[i] { .None } else { .Some(b.nodes[i].y) } for i in 0..b.nodes.len() ]
+    for _ in 0..b.nodes.len() {
+        let more = false
+        // What follows says it best, as the line was drawn to there; else what leads here.
+        for ahead in [true,false] {
+            for w in b.wires {
+                if !w.whole || w.ty != "exec" { continue }
+                let (to,from) = if ahead { (w.from,w.to) } else { (w.to,w.from) }
+                if out[to].is_none() && out[from] is .Some(y) { out[to] = .Some(y); more = true }
+            }
+            if more { break }
+        }
+        if !more { break }
+    }
+    out
+}
+
+/// To the right of all that feeds it, on its line, or under the line of what it feeds.
+priv fn place_after(mut b: Brain, new: Vec<bool>, done: Vec<bool>, line: Vec<Option<i64>>, i: u64) {
+    let out = [ w.clone() for w in b.wires if w.whole && w.from == i && w.to != i ]
+    let left: Option<i64> = .None
+    // As far as what it feeds reaches, a source is before it; one further on just has a longer wire.
+    let limit = std.i64.MAX
+    for w in out { if done[w.to] { limit = std.num.min(limit,right_of(b.nodes[w.to])) } }
+    for w in out { if new[w.to] { for x in b.wires { if x.whole && x.from == w.to && done[x.to] { limit = std.num.min(limit,right_of(b.nodes[x.to])) } } } }
+    let feeds = [ w.from for w in b.wires if w.whole && w.to == i && w.from != i && done[w.from] ]
+    // What it feeds may be new too, and then stands after what leads there.
+    for w in out { if new[w.to] && !done[w.to] { for x in b.wires { if x.whole && x.to == w.to && x.ty == "exec" && done[x.from] { feeds.push(x.from) } } } }
+    for k in feeds { if b.nodes[k].x < limit { left = .Some(std.num.max(left ?? std.i64.MIN,right_of(b.nodes[k])+ROOM)) } }
+    if left is .Some(x) { b.nodes[i].x = step_up(x) }
+    else if out.get_cloned(0) is .Some(w) { b.nodes[i].x = snap(b.nodes[w.to].x-b.nodes[i].w-ROOM) }
+    if line[i] is .Some(y) { b.nodes[i].y = y; return }
+    if out.get_cloned(0) is .Some(w) {
+        let y = if line[w.to] is .Some(l) && new[w.to] { l } else { b.nodes[w.to].y }
+        // Its output is level with where it goes, and its top under the line of execution.
+        b.nodes[i].y = snap(std.num.max(y+row_y(b.nodes[w.to].pins[w.into].row)-row_y(b.nodes[i].pins[w.out].row),y+HEADER+GRID))
+    }
+}
+
+/// Move what a new node feeds, and all after that, out of its way.
+priv fn shift_after(mut b: Brain, new: Vec<bool>, done: Vec<bool>, i: u64) {
+    let far: i64 = 0
+    let moves = Vec.filled<bool>(b.nodes.len(),false)
+    let from = std.i64.MAX
+    for w in b.wires {
+        if !w.whole || w.from != i || w.to == i || new[w.to] { continue }
+        let need = right_of(b.nodes[i])+ROOM-b.nodes[w.to].x
+        if need <= 0 { continue }
+        far = std.num.max(far,need)
+        moves[w.to] = true
+        from = std.num.min(from,b.nodes[w.to].x)
+    }
+    if far > 0 { push_on(mut b,new,moves,from,step_up(far)) }
+}
+
+/// A node that a fix made larger isn't over its neighbours. `was` is where it was.
+priv fn grow_room(mut b: Brain, i: u64, was: Rect) {
+    let none = [ false for _ in b.nodes ]
+    let all = [ true for _ in b.nodes ]
+    let far: i64 = 0
+    let from = std.i64.MAX
+    let moves = none.clone()
+    for k in 0..b.nodes.len() {
+        let r = node_rect(b.nodes[k])
+        if k == i || r.meets(was) || !r.meets(node_rect(b.nodes[i])) { continue }
+        if r.x >= was.right() { moves[k] = true; far = std.num.max(far,right_of(b.nodes[i])+ROOM/2-b.nodes[k].x); from = std.num.min(from,b.nodes[k].x) }
+        else if r.y >= was.bottom() { b.nodes[k].y = free_below(b,all,k) }
+    }
+    if far > 0 { push_on(mut b,none,moves,from,step_up(far)) }
+}
+
+/// Move some nodes to the right with all that belongs to them.
+priv fn push_on(mut b: Brain, new: Vec<bool>, move moves: Vec<bool>, from: i64, far: i64) {
+    let feeds_new = Vec.filled<bool>(b.nodes.len(),false)
+    for w in b.wires { if w.whole && new[w.to] && !new[w.from] { feeds_new[w.from] = true } }
+    for _ in 0..b.nodes.len() {
+        let more = false
+        // All that comes after on the wires, unless it's drawn before.
+        for w in b.wires { if w.whole && moves[w.from] && !moves[w.to] && !new[w.to] && b.nodes[w.to].x >= from { moves[w.to] = true; more = true } }
+        // What feeds only those goes with them, but not what the new node needs before it.
+        for k in 0..b.nodes.len() {
+            if moves[k] || new[k] || feeds_new[k] || b.nodes[k].kind != "data" { continue }
+            let any = false
+            let only = true
+            for w in b.wires { if w.whole && w.from == k { if moves[w.to] { any = true } else { only = false } } }
+            if any && only { moves[k] = true; more = true }
+        }
+        // And what they'd come to lie over.
+        for k in 0..b.nodes.len() {
+            if moves[k] || new[k] { continue }
+            let r = node_rect(b.nodes[k])
+            for m in 0..b.nodes.len() {
+                if !moves[m] || node_rect(b.nodes[m]).meets(r) { continue }
+                let next = node_rect(b.nodes[m])
+                next.x += far.to_f64()
+                if next.grow(8.0).meets(r) { moves[k] = true; more = true; break }
+            }
+        }
+        if !more { break }
+    }
+    move_along(mut b,moves,far)
+}
+
+/// Move nodes to the right, with the frames, groups, ties and ink that are only theirs.
+priv fn move_along(mut b: Brain, moves: Vec<bool>, by: i64) {
+    let was = [ node_rect(n) for n in b.nodes ]
+    for f in mut b.frames {
+        let r = frame_rect(f)
+        let inside = [ i for i in 0..was.len() if r.holds(was[i]) ]
+        if !inside.is_empty() && inside.all({ i => moves[i] }) { f.x += by }
+        // Partly theirs, so it grows to keep them.
+        else { for i in inside { if moves[i] { f.width = std.num.max(f.width,(was[i].right()-r.x).to_i64()+by+GRID) } } }
+    }
+    for m in mut b.marks {
+        let r = mark_rect(m).grow(24.0)
+        let near = [ i for i in 0..was.len() if r.meets(was[i]) ]
+        if !near.is_empty() && near.all({ i => moves[i] }) { let k: u64 = 0; while k < m.points.len() { m.points[k] += by; k += 2 } }
+    }
+    let ids = Set.new<str>()
+    for i in 0..b.nodes.len() { if moves[i] { let _ = ids.insert(b.nodes[i].id.clone()) } }
+    for g in 0..b.groups.len() { if !b.groups[g].nodes.is_empty() && b.groups[g].nodes.all({ id => ids.contains(id) }) { b.groups[g].x += by } }
+    for t in mut b.ties {
+        let through = [ w.source.clone() for w in b.wires if w.via.contains(t.id) ]
+        for w in b.wires { if w.via.contains(t.id) { through.push(w.target.clone()) } }
+        if !through.is_empty() && through.all({ id => ids.contains(id) }) { t.x += by }
+    }
+    for i in 0..b.nodes.len() { if moves[i] { b.nodes[i].x += by } }
+}
+
+/// A frame round both sides of a new node goes round it too.
+priv fn hold_frames(mut b: Brain, new: Vec<bool>) {
+    for f in mut b.frames {
+        let r = frame_rect(f)
+        for i in 0..b.nodes.len() {
+            if !new[i] { continue }
+            let beside = Vec.new<u64>()
+            for w in b.wires { if w.whole && w.to == i && !new[w.from] { beside.push(w.from) } else if w.whole && w.from == i && !new[w.to] { beside.push(w.to) } }
+            if beside.is_empty() || !beside.all({ k => r.holds(node_rect(b.nodes[k])) }) { continue }
+            f.width = std.num.max(f.width,right_of(b.nodes[i])-f.x+GRID)
+            f.height = std.num.max(f.height,b.nodes[i].y+b.nodes[i].h-f.y+GRID)
+        }
+    }
+}
+
+/// Whether a placed node that isn't one of `but` is there.
+priv fn covers(b: Brain, done: Vec<bool>, but: Vec<u64>, r: Rect) -> bool {
+    for o in 0..b.nodes.len() { if done[o] && node_rect(b.nodes[o]).meets(r) && !but.contains(o) { return true } }
+    false
+}
+
+/// The first height from where a node is, going down, at which it covers nothing.
+priv fn free_below(b: Brain, done: Vec<bool>, i: u64) -> i64 {
+    let r = node_rect(b.nodes[i]).grow(8.0)
+    let top = r.y
+    for k in 0..400 {
+        r.y = top+(k.to_i64()*GRID).to_f64()
+        if !covers(b,done,[i],r) { return b.nodes[i].y+k.to_i64()*GRID }
+    }
+    b.nodes[i].y
+}
+
+/// An event and the new nodes it leads to: laid out by themselves, then put as near as there's
+/// room to where the fix meant them.
+priv fn place_island(mut b: Brain, new: Vec<bool>, mut done: Vec<bool>, start: u64) {
+    let (x,y) = (b.nodes[start].x,b.nodes[start].y)
+    let set: Vec<u64> = [start]
+    let at: u64 = 0
+    while at < set.len() {
+        for w in b.wires { if w.whole && w.from == set[at] && new[w.to] && !done[w.to] && !set.contains(w.to) { set.push(w.to) } }
+        at += 1
+    }
+    tidy(mut b,set)
+    let r = node_rect(b.nodes[start])
+    for i in set { r = r.join(node_rect(b.nodes[i])) }
+    let (dx,dy) = (x-r.x.to_i64(),y-r.y.to_i64())
+    r.x = x.to_f64()
+    let best = dy
+    for k in 0..400 {
+        let by = (k.to_i64()+1)/2*GRID*2
+        r.y = (y+(if k % 2 == 0 { by } else { -by })).to_f64()
+        let room = r.grow(24.0)
+        if !covers(b,done,set,room) { best = dy+(if k % 2 == 0 { by } else { -by }); break }
+    }
+    for i in set { b.nodes[i].x = snap(b.nodes[i].x+dx); b.nodes[i].y = snap(b.nodes[i].y+best); done[i] = true }
+}

@@ -143,7 +143,9 @@ priv fn take_waiting(mut a: App, c: Catalog) {
     // What I've changed since is newer than what was sent before it.
     all.retain({ w => !a.outbox.any({ o => o.brain == w.brain && o.key == w.key }) && !a.sending.any({ o => o.brain == w.brain && o.key == w.key }) })
     if all.is_empty() { return }
+    keep_first(mut a,c,all)
     make_changes(mut a.project,all,c)
+    a.compare.old = true
     seat_brains(mut a)
     keep_real(mut a)
     a.stale = true
@@ -169,6 +171,35 @@ priv fn enter(mut a: App, room: str) {
     beat(mut a)
 }
 
+/// What turns one project into another.
+priv fn changes_between(was: Project, now: Project) -> Vec<Change> {
+    let out = list_changes(was.variables,now.variables,"v:")
+    out.append_move(list_changes(was.events,now.events,"e:"))
+    for b in was.brains { if !now.brains.any({ o => o.id == b.id }) { out.push(Change { brain:"", key:"b:${b.id}", value:"" }) } }
+    for b in now.brains {
+        if was.brains.find({ o => o.id == b.id }) is .Some(o) { out.append_move(difference(contents_of(o),contents_of(b),b.id)); continue }
+        let text = ""
+        write_brain(mut text,b)
+        out.push(Change { brain:"", key:"b:${b.id}", value:text })
+    }
+    out
+}
+
+/// A project is shared as it was opened, with what has been changed since after it, so that
+/// everyone can see what that was.
+priv fn send_changes(mut a: App, c: Catalog) {
+    if a.first == "" || a.first == save(a.project) { return }
+    a.outbox = changes_between(earlier(a,c,false),a.project)
+}
+
+/// A map or mode that came later is as it was opened when it came.
+priv fn keep_first(mut a: App, c: Catalog, all: Vec<Change>) {
+    if a.first == "" || !all.any({ x => x.key.starts_with("b:") && x.brain == "" && x.value != "" }) { return }
+    let p = earlier(a,c,false)
+    for x in all { if x.brain == "" && x.key.starts_with("b:") && x.value != "" { let _ = put_brain(mut p,x.key[2..x.key.len()].clone(),x.value,c) } }
+    a.first = save(p)
+}
+
 priv fn leave(mut a: App) {
     if a.room == "" { return }
     a.room = ""
@@ -187,6 +218,7 @@ priv fn take_offered(mut a: App, c: Catalog) {
     let all = std.mem.replace(mut a.offered,Vec.new<Change>())
     let was = [contents_of(b) for b in a.project.brains]
     make_changes(mut a.project,all,c)
+    a.compare.old = true
     let edits: u64 = 0
     for g in 0..a.project.brains.len() {
         let now = contents_of(a.project.brains[g])

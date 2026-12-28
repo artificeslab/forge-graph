@@ -12,15 +12,15 @@ priv fn touch_color(how: str) -> u32 { match how { "gone" => GONE, "new" => MADE
 priv fn paint_compare(mut p: Pen, mut a: App) {
     let x = a.compare.pairs[a.compare.shown].clone()
     let (l,r) = panes(a)
-    let cam = a.camera()
+    let (near,cam) = side_cameras(a)
     draw_box(mut p,Rect { x:0.0, y:0.0, w:a.w, h:a.h },0.0,0.0,0x07090dff,0,0.0)
-    paint_side(mut p,a,x,x.before,x.ill,l,cam,"gone")
+    paint_side(mut p,a,x,x.before,x.ill,l,near,"gone")
     paint_side(mut p,a,x,x.after,x.left,r,Camera { x:cam.x-(r.x-l.x)/cam.z, y:cam.y-(r.y-l.y)/cam.z, z:cam.z },"new")
 }
 
 /// One side. `own` is what only this side has.
 priv fn paint_side(mut p: Pen, a: App, x: Pair, b: Brain, bad: Vec<u64>, area: Rect, cam: Camera, own: str) {
-    let v = View { cam, w:a.w, h:a.h, lit:[], tracing:false, far:if cam.z < std.num.min(a.far_at,0.4) { 1.0 } else { 0.0 } }
+    let v = View { cam, w:a.w, h:a.h, lit:[], tracing:false, far:if cam.z < std.num.min(a.far_at,0.25) { 1.0 } else { 0.0 } }
     let s = look_at(b)
     let marks = [ (t.key.clone(),touch_color(t.how)) for t in x.touched if t.how == "changed" || t.how == own ]
     draw_box(mut p,area,10.0,10.0,GROUND,EDGE,1.0)
@@ -70,13 +70,29 @@ priv fn paint_side(mut p: Pen, a: App, x: Pair, b: Brain, bad: Vec<u64>, area: R
 priv fn compare_html(a: App) -> str {
     let x = a.compare
     let (l,r) = panes(a)
-    let h = "<div class='panel bar compare-top'><strong>${kit.esc(x.label)}</strong><small>${kit.esc(x.pairs[x.shown].name)}</small></div>"
+    let h = "<div class='panel bar compare-top'><strong>${kit.esc(x.label)}</strong><small>${kit.esc(x.pairs[x.shown].name)}</small><hr>${kit.button("compare-link","link",if a.apart { "Link views" } else { "Linked" },kit.Look { on:!a.apart, keys:"L", tip:"Pan and zoom both sides as one, or each by itself" })}</div>"
     for (area,word,how) in [(l,"Before","gone"),(r,"After","new")] {
         h.push("<b class='compare-side $how' style='left:${area.x.to_i64()+10}px;top:${area.y.to_i64()+10}px'>$word</b>")
+        h.push("<span class='compare-fit' style='left:${(area.right()-44.0).to_i64()}px;top:${area.y.to_i64()+8}px'>${kit.tool("compare-fit:${if how == "new" { 1u64 } else { 0u64 }}","corners-out","Fit","",false)}</span>")
     }
-    h.push("<div class='panel compare-steps' style='height:${steps_room(a).to_i64()}px'><div class='line'><strong class='grow'>What changes</strong>${kit.button("compare-copy","copy","Copy steps",kit.Look { style:"quiet" })}${kit.button("close","","Cancel",kit.Look { style:"quiet", keys:"Esc" })}")
+    h.push("<div class='panel compare-steps' style='height:${steps_room(a).to_i64()}px'><div class='line'><strong>${if x.live { "What changed" } else { "What changes" }}</strong>")
+    if x.live && a.mark != "" { h.push("<div class='since'>${kit.segments("compare-since",[("all","Since it was opened"),("new","New list")],if x.marked { "new" } else { "all" })}</div>") }
+    h.push("<span class='grow'></span>${kit.button("compare-copy","copy","Copy steps",kit.Look { style:"quiet" })}")
+    if x.live {
+        h.push(kit.button("compare-begin","plus","New list",kit.Look { style:"quiet", tip:"List only what changes from here on" }))
+        if a.room != "" { h.push(kit.button("compare-note","chat-circle-text","Comment",kit.Look { style:"action", tip:"Leave these steps on the graph as a comment" })) }
+        h.push("${kit.button("close","","Done",kit.Look { style:"primary", keys:"Esc" })}</div><div class='list'>")
+        return "$h${compare_rows(x)}</div></div>"
+    }
+    h.push(kit.button("close","","Cancel",kit.Look { style:"quiet", keys:"Esc" }))
     if a.room != "" { h.push(kit.button("compare-note","chat-circle-text","Fix and comment",kit.Look { style:"action", tip:"Leave these steps on the graph as a comment" })) }
-    h.push("${kit.button("compare-do","wrench","Fix",kit.Look { style:"primary", keys:"Enter" })}</div><div class='list'>")
+    h.push("${kit.button("compare-do","wrench","Fix",kit.Look { style:"primary", keys:"Enter" })}</div><div class='list'>${compare_rows(x)}</div></div>")
+    h
+}
+
+/// The steps, each of which brings its place closer.
+priv fn compare_rows(x: Compare) -> str {
+    let h = ""
     let all: i64 = 0
     for k in 0..x.pairs.len() {
         let p = x.pairs[k]
@@ -86,5 +102,5 @@ priv fn compare_html(a: App) -> str {
             all += 1
         }
     }
-    "$h</div></div>"
+    h
 }

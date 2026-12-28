@@ -185,7 +185,7 @@ function act(a) {
     case 'save': { const link = Object.assign(document.createElement('a'), {href: URL.createObjectURL(new Blob([a.text], {type: 'application/json'})), download: a.name.replace(/[^\w -]+/g, '') + '.json'}); link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 9999); break; }
     case 'focus': { const f = $(`[data-in="${a.field}"]`); f?.focus(); f?.select(); break; }
     case 'toast': clearTimeout(act.toast); act.toast = setTimeout(() => now('quiet'), 2800); break;
-    case 'remember': for (const k of ['name', 'far', 'colors', 'visited']) if (k in a) localStorage[k] = a[k]; break;
+    case 'remember': for (const k of ['name', 'far', 'colors', 'visited', 'apart']) if (k in a) localStorage[k] = a[k]; break;
     case 'visit': open(a.url, '_blank', 'noopener'); break;
     case 'create': post({op: 'create', doc: a.doc}).then(r => { history.replaceState(null, '', base + 'p/' + r.room); room = r.room; now('entered', {v: room}); listen(); }).catch(fail); break;
     case 'join': location.href = base + 'p/' + a.room; break;
@@ -424,7 +424,7 @@ const opening = room && fetch(base + `p/${room}/doc`).catch(() => null);
 Promise.all([...arriving, document.fonts.load('400 12px Inter'), document.fonts.load('600 12px Inter')]).then(async ([code, bytes]) => {
   program = code; types = new Uint8Array(bytes); begin();
   size();
-  for (const [k, name] of [['who', 'who'], ['me', 'name'], ['far', 'far'], ['colors', 'colors'], ['visited', 'visited']]) if (localStorage[name]) now('in', {k, v: localStorage[name]});
+  for (const [k, name] of [['who', 'who'], ['me', 'name'], ['far', 'far'], ['colors', 'colors'], ['visited', 'visited'], ['apart', 'apart']]) if (localStorage[name]) now('in', {k, v: localStorage[name]});
   if (room) await join();
   const doc = await kept();
   if (doc) now('load', {v: 'kept'}, doc);

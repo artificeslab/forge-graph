@@ -132,6 +132,7 @@ priv fn make_event(mut a: App, c: Catalog, p: Project, g: u64, m: Merge, around:
     let set: Vec<str> = [event.clone()]
     for i in m.blocks[0] { set.push(p.brains[g].nodes[i].id.clone()) }
     lay_out(mut a.project.brains[g],set)
+    for h in 0..a.project.brains.len() { let here = [ triggers[k].clone() for k in 0..around.len() if around[k].brain == h ]; make_room(mut a.project.brains[h],here) }
     true
 }
 

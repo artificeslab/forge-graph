@@ -112,3 +112,6 @@ canvas {display:block;width:100vw;height:100vh}
 .compare-steps .row b {min-width:18px;text-align:right}
 .compare-steps .brain {font-weight:600;color:#fff}
 .compare-steps .brain span {flex:1}
+.compare-top button {height:26px}
+.compare-fit {position:fixed;border-radius:8px;background:var(--glass);box-shadow:inset 0 0 0 1px var(--line)}
+.compare-steps .since {margin-left:10px}

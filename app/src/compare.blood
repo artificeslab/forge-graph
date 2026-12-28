@@ -1,7 +1,7 @@
 namespace scope
 
-//! Before and after: what a fix would do, shown and said, before it's done. Whoever wrote the
-//! script makes the same changes in Forge, so each is a step they can follow there.
+//! Before and after: what a fix would do, before it's done, or what has been changed by hand.
+//! Whoever wrote the script makes the same changes in Forge, so each is a step to follow there.
 
 /// Something a fix touches: a node `n:`, a wire `w:` or a value `v:node/pin`.
 @derive(bind.Pack)
@@ -29,7 +29,7 @@ pub struct Pair {
     edits: Vec<Edit>
 }
 
-/// The fix being looked at, or no pairs.
+/// What's being looked at, or no pairs.
 @derive(bind.Pack)
 pub struct Compare {
     pairs: Vec<Pair> = []
@@ -43,6 +43,14 @@ pub struct Compare {
     pin: str = ""
     code: str = ""
     all: bool = false
+    /// Not a fix but what has changed: since the script was opened, or since a new list was begun.
+    live: bool = false
+    marked: bool = false
+    /// Someone changed the script, so it's worked out anew.
+    old: bool = false
+    /// The other side's camera while the two move apart, and whether the right one is the graph's.
+    other: Camera
+    right: bool = false
     // What was on screen, for going back to.
     home: u64 = 0
     cameras: Vec<Camera> = []
@@ -54,7 +62,7 @@ pub struct Compare {
 pub fn Compare.open(x: Compare) -> bool { !x.pairs.is_empty() }
 
 priv fn said_name(n: Node) -> str { "\"${n.title}\"" }
-priv fn said_type(n: Node) -> str { "\"${if n.game == "" { n.title.clone() } else { n.game.clone() }}\"" }
+priv fn said_type(n: Node) -> str { "\"${if n.name == "" { n.title.clone() } else { n.name.clone() }}\"" }
 priv fn said_value(q: Pin) -> str { if q.editor == "Boolean" { if is_ticked(q) { "on" } else { "off" } } else { value_text(q) } }
 
 /// What to fill in on a node that's new: " Set Identifier to boss, Scope to Global."
@@ -80,6 +88,7 @@ priv fn edits_between(was: Brain, now: Brain) -> (Vec<Edit>, Vec<Touched>) {
     let out = Vec.new<Edit>()
     let touched = Vec.new<Touched>()
     let swapped = Set.new<str>()
+    if was.name != now.name { out.push(Edit { text:"Rename the brain \"${was.name}\" to \"${now.name}\".", keys:[] }) }
     for n in now.nodes {
         if was.find(n.id).is_some() { continue }
         out.push(Edit { text:"Add the node ${said_type(n)}.${filled_in(n)}", keys:["n:${n.id}"] })
@@ -134,13 +143,14 @@ priv fn edits_between(was: Brain, now: Brain) -> (Vec<Edit>, Vec<Touched>) {
     (out,touched)
 }
 
-/// The brains that differ between two projects with the same brains.
+/// The brains two projects both have, where they differ.
 priv fn pairs_of(was: Project, now: Project) -> Vec<Pair> {
     let out = Vec.new<Pair>()
-    for g in 0..std.num.min(was.brains.len(),now.brains.len()) {
-        let (edits,touched) = edits_between(was.brains[g],now.brains[g])
+    for g in 0..now.brains.len() {
+        let .Some(i) = was.brains.find_index({ b => b.id == now.brains[g].id }) else { continue }
+        let (edits,touched) = edits_between(was.brains[i],now.brains[g])
         if edits.is_empty() { continue }
-        let x = Pair { brain:was.brains[g].id.clone(), name:brain_name(was,g), before:was.brains[g].clone(), after:now.brains[g].clone(), ill:worst(was,was.brains[g]), left:worst(now,now.brains[g]), touched, edits }
+        let x = Pair { brain:now.brains[g].id.clone(), name:brain_name(now,g), before:was.brains[i].clone(), after:now.brains[g].clone(), ill:worst(was,was.brains[i]), left:worst(now,now.brains[g]), touched, edits }
         // Nothing hides in a folded group here.
         for k in mut x.before.groups { k.collapsed = false }
         for k in mut x.after.groups { k.collapsed = false }
@@ -167,7 +177,7 @@ priv fn fixed_copy(mut a: App, c: Catalog, x: Compare) -> (Vec<Pair>, str) {
     if x.all { if fix_each(mut a,c,x.code) == 0 { why = "There is nothing left to fix" } }
     else if found_again(a.project,x) is .Some((g,k)) {
         let issue = a.project.brains[g].issues[k].clone()
-        if !make_fix(mut a,c,g,issue) { why = "This one can't be fixed for you" }
+        if !fix_here(mut a,c,g,issue) { why = "This one can't be fixed for you" }
         else if too_full(before,a.project) { why = "No room for the fix: a brain holds 128 nodes" }
         else { for b in mut a.project.brains { settle(mut b) }; check_project(mut a.project) }
     } else { why = "This problem is gone" }
@@ -190,6 +200,48 @@ priv fn show_fix(mut a: App, c: Catalog, move x: Compare) {
     // Nothing to see: only something kept behind the graph changes.
     if pairs.is_empty() { do_fix(mut a,c,x,""); return }
     x.pairs = pairs
+    open_compare(mut a,x)
+}
+
+/// The project as it was when it was opened, or when the list was begun anew.
+priv fn earlier(a: App, c: Catalog, marked: bool) -> Project {
+    let read = try load(std.bytes.of_str(if marked { a.mark.clone() } else { a.first.clone() }),c)
+    read.ok() ?? Project {}
+}
+
+/// Show what has been changed by hand, by anyone, as the steps to do it in Forge.
+priv fn show_changes(mut a: App, c: Catalog, marked: bool) {
+    if a.first == "" { return }
+    let pairs = pairs_of(earlier(a,c,marked),a.project)
+    if pairs.is_empty() {
+        if marked { show_changes(mut a,c,false) } else { say(mut a,"Nothing has changed yet") }
+        return
+    }
+    if a.compare.open() { close_compare(mut a) }
+    open_compare(mut a,Compare { pairs, label:"Changes", live:true, marked, other:Camera {} })
+}
+
+/// Begin the list anew: what's changed from here on.
+priv fn begin_list(mut a: App) {
+    a.mark = save(a.project)
+    close_compare(mut a)
+    say(mut a,"New list. Changes from now on are in it.")
+}
+
+/// Bring what's shown up to date once someone has changed the script.
+priv fn refresh_compare(mut a: App, c: Catalog) {
+    if !a.compare.open() || !a.compare.old || a.drag.kind != "" { return }
+    a.compare.old = false
+    let x = a.compare.clone()
+    let (pairs,why) = if x.live { (pairs_of(earlier(a,c,x.marked),a.project),"") } else { fixed_copy(mut a,c,x) }
+    if pairs.is_empty() { close_compare(mut a); say(mut a,if why == "" { "Nothing is changed any more" } else { why }); return }
+    let was = x.pairs[x.shown].brain.clone()
+    a.compare.pairs = pairs
+    a.stale = true
+    if a.compare.pairs.find_index({ p => p.brain == was }) is .Some(k) { a.compare.shown = k; a.compare.step = -1 } else { show_pair(mut a,0) }
+}
+
+priv fn open_compare(mut a: App, move x: Compare) {
     x.home = a.at
     x.cameras = a.cameras.clone()
     x.fitted = a.fitted.clone()
@@ -212,7 +264,7 @@ priv fn show_fix(mut a: App, c: Catalog, move x: Compare) {
 
 /// Back to the graph as it was.
 priv fn close_compare(mut a: App) {
-    let x = std.mem.replace(mut a.compare,Compare {})
+    let x = std.mem.replace(mut a.compare,Compare { other:Camera {} })
     a.tool = x.tool.clone()
     a.drag = Drag {}
     a.motion.zoom = Drift {}
@@ -227,10 +279,10 @@ priv fn accept_fix(mut a: App, c: Catalog, noted: bool) {
     let x = a.compare.clone()
     let (now,why) = fixed_copy(mut a,c,x)
     if why != "" { close_compare(mut a); say(mut a,why); return }
-    let next = Compare { pairs:now }
+    let next = Compare { pairs:now, other:Camera {} }
     if steps_text(next) != steps_text(x) {
         close_compare(mut a)
-        show_fix(mut a,c,Compare { label:x.label, brain:x.brain, node:x.node, pin:x.pin, code:x.code, all:x.all })
+        show_fix(mut a,c,Compare { label:x.label, brain:x.brain, node:x.node, pin:x.pin, code:x.code, all:x.all, other:Camera {} })
         say(mut a,"The script changed, so look again")
         return
     }
@@ -249,12 +301,34 @@ priv fn note_fix(mut a: App, text: str, was: Vec<Brain>) {
     for g in 0..a.project.brains.len() {
         let (edits,_) = edits_between(was[g],a.project.brains[g])
         if edits.is_empty() { continue }
-        let m = Comment { id:new_id(mut a,"c"), author:a.me.name.clone(), color:a.me.color.clone(), text:text.clone(), time:a.now }
-        for x in edits { for k in x.keys { let id = k[2..k.len()].clone(); if m.node == "" && a.project.brains[g].find(id).is_some() { m.node = id } } }
-        if m.node == "" { if was[g].find(edits[0].keys[0][2..edits[0].keys[0].len()].clone()) is .Some(i) { m.x = was[g].nodes[i].x; m.y = was[g].nodes[i].y } }
-        a.project.brains[g].comments.push(move m)
+        say_there(mut a,g,was[g],edits,text)
         return
     }
+}
+
+/// A comment on the first node of some steps that's still there, or where it was.
+priv fn say_there(mut a: App, g: u64, was: Brain, edits: Vec<Edit>, text: str) {
+    let m = Comment { id:new_id(mut a,"c"), author:a.me.name.clone(), color:a.me.color.clone(), text:text.clone(), time:a.now }
+    for x in edits { for k in x.keys {
+        let id = k[2..k.len()].clone()
+        if m.node == "" && a.project.brains[g].find(id).is_some() { m.node = id.clone() }
+        if m.x == 0 && m.y == 0 { if was.find(id) is .Some(i) { m.x = was.nodes[i].x; m.y = was.nodes[i].y } }
+    } }
+    if m.node != "" { m.x = 0; m.y = 0 }
+    a.project.brains[g].comments.push(move m)
+}
+
+/// Leave the steps of what has changed on the graph.
+priv fn note_changes(mut a: App) {
+    let x = a.compare.clone()
+    close_compare(mut a)
+    let p = x.pairs[0]
+    let .Some(g) = a.project.brains.find_index({ b => b.id == p.brain }) else { return }
+    go_to_brain(mut a,g)
+    let before = here(a)
+    say_there(mut a,g,p.before,p.edits,"What changed\n\n${steps_text(x)}")
+    commit(mut a,before,"Comment")
+    say(mut a,"Left the steps as a comment")
 }
 
 /// The two halves of the window, before first: side by side, or stacked where that's too narrow.
@@ -272,18 +346,66 @@ priv fn steps_room(a: App) -> f64 {
     std.num.clamp(rows.to_f64()*30.0+66.0,if a.w < 760.0 { 150.0 } else { 110.0 },std.num.max(a.h*0.34,150.0))
 }
 
-/// Put some nodes in the middle of both panes.
-priv fn fit_pair(mut a: App, only: Vec<str>) {
-    let x = a.compare.pairs[a.compare.shown]
+/// Take hold of the side that's under the pointer, when they move apart.
+priv fn hold_side(mut a: App, right: bool) {
+    if !a.apart || a.compare.right == right { return }
+    a.motion.zoom = Drift {}
+    let mine = a.camera()
+    a.cameras[a.at] = a.compare.other
+    a.compare.other = mine
+    a.compare.right = right
+}
+
+/// The cameras of the left and the right, both as if they were on the left.
+priv fn side_cameras(a: App) -> (Camera, Camera) {
+    let mine = a.camera()
+    if !a.apart { (mine,mine) } else if a.compare.right { (a.compare.other,mine) } else { (mine,a.compare.other) }
+}
+
+/// Where to look to have some nodes of some brains in the middle of a pane, or all of them.
+priv fn aim_at(a: App, brains: Vec<Brain>, only: Vec<str>) -> Option<Camera> {
     let all: Option<Rect> = .None
-    for b in [x.before.clone(),x.after.clone()] {
-        for n in b.nodes { if only.contains("n:${n.id}") { let r = node_rect(n); all = .Some(if all is .Some(o) { o.join(r) } else { r }) } }
+    for b in brains {
+        for n in b.nodes { if only.is_empty() || only.contains("n:${n.id}") { let r = node_rect(n); all = .Some(if all is .Some(o) { o.join(r) } else { r }) } }
     }
-    let .Some(r) = all else { return }
+    let .Some(r) = all else { return .None }
     let (v,_) = panes(a)
     let z = std.num.clamp(std.num.min((v.w-90.0)/std.num.max(r.w,1.0),(v.h-90.0)/std.num.max(r.h,1.0)),0.05,1.0)
+    .Some(Camera { x:r.x+r.w/2.0-(v.x+v.w/2.0)/z, y:r.y+r.h/2.0-(v.y+v.h/2.0+8.0)/z, z })
+}
+
+/// Put some nodes in the middle of both panes: in the same place of the graph when they move as
+/// one, else each side where it has them.
+priv fn fit_pair(mut a: App, only: Vec<str>) {
+    let x = a.compare.pairs[a.compare.shown].clone()
     a.motion.zoom = Drift {}
-    a.cameras[a.at] = Camera { x:r.x+r.w/2.0-(v.x+v.w/2.0)/z, y:r.y+r.h/2.0-(v.y+v.h/2.0+8.0)/z, z }
+    let .Some(both) = aim_at(a,[x.before.clone(),x.after.clone()],only) else { return }
+    if !a.apart { a.cameras[a.at] = both; return }
+    let l = aim_at(a,[x.before.clone()],only) ?? both
+    let r = aim_at(a,[x.after.clone()],only) ?? both
+    a.cameras[a.at] = if a.compare.right { r } else { l }
+    a.compare.other = if a.compare.right { l } else { r }
+}
+
+/// Fit one side to all that's changed.
+priv fn fit_side(mut a: App, right: bool) {
+    let k = a.compare.shown
+    if !a.apart { show_pair(mut a,k); return }
+    hold_side(mut a,right)
+    let x = a.compare.pairs[k].clone()
+    let keys = Vec.new<str>()
+    for e in x.edits { keys.append_cloned(e.keys) }
+    if aim_at(a,[if right { x.after.clone() } else { x.before.clone() }],keys) is .Some(to) { a.motion.zoom = Drift {}; a.cameras[a.at] = to }
+}
+
+/// Have the two sides move as one, from where the last one touched is looking; or each alone.
+priv fn link_sides(mut a: App) {
+    a.apart = !a.apart
+    a.compare.other = a.camera()
+    a.compare.right = false
+    a.motion.zoom = Drift {}
+    a.stale = true
+    ask(mut a,"remember","\"apart\":${if a.apart { 1u64 } else { 0u64 }}")
 }
 
 /// Look at one brain's change, all of it. A step brings its own part closer.
@@ -315,19 +437,20 @@ priv fn show_step(mut a: App, k: u64, i: u64) {
 /// Everything that can happen while the two are on screen: looking round, yes and no.
 priv fn compare_step(mut a: App, c: Catalog, e: Event) -> bool {
     match e.t {
-        "down" => { press(mut a,Event { t:"down", x:e.x, y:e.y }); true }
-        "move" => { if a.drag.kind != "" { moved(mut a,e) }; true }
+        "down" => { let (_,r) = panes(a); hold_side(mut a,r.has(e.x,e.y)); a.mx = e.x; a.my = e.y; press(mut a,Event { t:"down", x:e.x, y:e.y }); true }
+        "move" => { if a.drag.kind != "" { moved(mut a,e) } else { a.mx = e.x; a.my = e.y }; true }
         "up" => { a.drag = Drag {}; true }
         "wheel" => {
             // The right one is the left one's camera, moved over.
             let (l,r) = panes(a)
+            hold_side(mut a,r.has(e.x,e.y))
             let w = e.clone()
             if r.has(e.x,e.y) { w.x -= r.x-l.x; w.y -= r.y-l.y }
             wheel(mut a,w)
             true
         }
         "key" => {
-            match e.k { "Escape" => close_compare(mut a), "Enter" => accept_fix(mut a,c,false), "1" => { let k = a.compare.shown; show_pair(mut a,k) }, _ => {} }
+            match e.k { "Escape" => close_compare(mut a), "Enter" => if a.compare.live { close_compare(mut a) } else { accept_fix(mut a,c,false) }, "l" | "L" => link_sides(mut a), "1" => { let k = a.compare.shown; show_pair(mut a,k) }, _ => {} }
             true
         }
         "cmd" => {
@@ -335,8 +458,12 @@ priv fn compare_step(mut a: App, c: Catalog, e: Event) -> bool {
             let bits = tail(e.k).split(":")
             let first = std.num.parse_u64(bits.get_cloned(0) ?? "") ?? 0
             match word {
-                "compare-do" => accept_fix(mut a,c,false)
-                "compare-note" => accept_fix(mut a,c,true)
+                "compare-do" => if !a.compare.live { accept_fix(mut a,c,false) }
+                "compare-note" => if a.compare.live { note_changes(mut a) } else { accept_fix(mut a,c,true) }
+                "compare-link" => link_sides(mut a)
+                "compare-fit" => fit_side(mut a,first == 1)
+                "compare-since" => show_changes(mut a,c,tail(e.k) == "new")
+                "compare-begin" => begin_list(mut a)
                 "compare-copy" => { let text = steps_text(a.compare); ask(mut a,"copy","\"text\":${std.json.encode(text)}"); say(mut a,"Copied") }
                 "compare-at" => show_pair(mut a,first)
                 "compare-step" => show_step(mut a,first,std.num.parse_u64(bits.get_cloned(1) ?? "") ?? 0)

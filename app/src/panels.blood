@@ -15,6 +15,7 @@ priv fn top_html(a: App) -> str {
         h.push("<hr>")
         h.push(kit.button("undo","arrow-u-up-left","",kit.Look { tip:if a.undo.is_empty() { "Undo" } else { "Undo ${std.text.lower(a.undo[a.undo.len()-1].label)}" }, keys:"Ctrl Z", off:a.undo.is_empty() }))
         h.push(kit.button("redo","arrow-u-up-right","",kit.Look { tip:"Redo", keys:"Ctrl Y", off:a.redo.is_empty() }))
+        h.push(kit.button("changes","list-bullets","Changes",kit.Look { tip:"Before and after, and the steps to do it in Forge" }))
     }
     h.push("</div>")
     if !some { return h }

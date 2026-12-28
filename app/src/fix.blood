@@ -110,6 +110,25 @@ priv fn make_fix(mut a: App, c: Catalog, g: u64, x: Issue) -> bool {
     }
 }
 
+/// Do it, and find places for what it added.
+priv fn fix_here(mut a: App, c: Catalog, g: u64, x: Issue) -> bool {
+    let old = Map.new<str,Rect>()
+    for b in a.project.brains { for n in b.nodes { old.insert(n.id.clone(),node_rect(n)) } }
+    if !make_fix(mut a,c,g,x) { return false }
+    // This one lays out its own.
+    if x.code == "repeated-logic" { return true }
+    for h in 0..a.project.brains.len() {
+        let fresh = [ n.id.clone() for n in a.project.brains[h].nodes if !old.contains(n.id) ]
+        settle(mut a.project.brains[h])
+        for i in 0..a.project.brains[h].nodes.len() {
+            let n = a.project.brains[h].nodes[i].clone()
+            if old.lookup(n.id) is .Some(was) && (n.w.to_f64() > was.w || n.h.to_f64() > was.h) { grow_room(mut a.project.brains[h],i,was) }
+        }
+        make_room(mut a.project.brains[h],fresh)
+    }
+    true
+}
+
 /// Finish what was changed anywhere in the project since `was`, as one step to undo.
 priv fn commit_all(mut a: App, was: Vec<Map<str,str>>, label: str) {
     let forward = Vec.new<Change>()
@@ -137,7 +156,7 @@ priv fn ask_fix(mut a: App, c: Catalog, g: u64, k: u64, code: str) {
     let x = a.project.brains[g].issues[k].clone()
     let label = fix_label(a.project,g,x)
     if label == "" { return }
-    show_fix(mut a,c,Compare { label, brain:a.project.brains[g].id.clone(), node:x.node, pin:x.pin, code:x.code })
+    show_fix(mut a,c,Compare { label, brain:a.project.brains[g].id.clone(), node:x.node, pin:x.pin, code:x.code, other:Camera {} })
 }
 
 /// Fix one problem, with a comment if there's something to say.
@@ -148,7 +167,7 @@ priv fn fix_one(mut a: App, c: Catalog, g: u64, k: u64, text: str) {
     let was = [contents_of(b) for b in before.brains]
     let old = Set.new<str>()
     for b in before.brains { for n in b.nodes { let _ = old.insert(n.id.clone()) } }
-    if !make_fix(mut a,c,g,x) || too_full(before,a.project) { a.project = before; return }
+    if !fix_here(mut a,c,g,x) || too_full(before,a.project) { a.project = before; return }
     for b in mut a.project.brains { settle(mut b) }
     note_fix(mut a,text,before.brains)
     commit_all(mut a,was,label)
@@ -177,7 +196,7 @@ priv fn fix_each(mut a: App, c: Catalog, code: str) -> u64 {
         let x = a.project.brains[g].issues[k].clone()
         let _ = tried.insert("$g/${x.node}/${x.pin}")
         let before = a.project.clone()
-        if !make_fix(mut a,c,g,x) || too_full(before,a.project) { a.project = before; continue }
+        if !fix_here(mut a,c,g,x) || too_full(before,a.project) { a.project = before; continue }
         for b in mut a.project.brains { settle(mut b) }
         check_project(mut a.project)
         count += 1
