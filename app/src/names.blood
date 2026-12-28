@@ -113,11 +113,11 @@ priv fn find_clashes(mut all: Vec<Name>) {
         let kind = if ty { "Declared as different type" } else if all[i].place == all[k].place { "Declared in different brain" } else { "Declared as different scope" }
         let away = !ty && all[i].place == all[k].place
         all[i].clash_kind = kind.clone()
-        all[i].clash = if ty { "Declared as ${words(all[k].ty)}" } else if away { "Declared in a different brain" } else { "Declared as ${all[k].place}" }
+        all[i].clash = if ty { "Declared with the type ${words(all[k].ty)}" } else if away { "Declared in a different brain" } else { "Declared with ${all[k].place} scope" }
         all[i].other = [u.clone() for u in all[k].uses if u.role == "declare"]
         if all[k].writes+all[k].reads > 0 { continue }
         all[k].clash_kind = kind.clone()
-        all[k].clash = if ty { "Used as ${words(all[i].ty)}" } else if away { "Used in a different brain" } else { "Used as ${all[i].place}" }
+        all[k].clash = if ty { "Used with the type ${words(all[i].ty)}" } else if away { "Used in a different brain" } else { "Used with ${all[i].place} scope" }
         all[k].other = all[i].uses.clone()
     }
 }

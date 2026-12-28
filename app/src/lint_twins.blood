@@ -147,12 +147,12 @@ priv fn check_undeclared(mut p: Project, s: Survey, x: Held, users: Vec<Place>) 
     for u in users { near.push(u) }
     if symbol_part(x.symbol,2) != symbol_part(y.symbol,2) {
         let (mine,other) = (type_words(x.symbol),type_words(y.symbol))
-        found(mut p,at,"","error","variable-type-mismatch","Declared as $other, but used as $mine. The Declare node has no effect. $effect Fix: Replace it with a $mine Declare node${if scope == theirs { "" } else { " that has $scope scope" }}.")
+        found(mut p,at,"","error","variable-type-mismatch","The Declare node has the type \"$other\", but ${if users.len() == 1 { "1 node uses" } else { "${users.len()} nodes use" }} the type \"$mine\".${if scope == theirs { " The scope is correct." } else { "" }} The Declare node has no effect. $effect Fix: Replace the Declare node with one that has the type \"$mine\"${if scope == theirs { "" } else { " and $scope scope" }}.")
     } else if theirs == "Local" && scope == "Local" {
         found(mut p,at,"","error","variable-scope-mismatch","Declared as Local in the brain \"${brain_name(p,there.brain)}\", but used in this brain. $effect Fix: Move the Declare node to this brain, or use Global scope on all the nodes.")
     } else {
         let level = if sure || y.filled { "error" } else { "warning" }
-        found(mut p,at,"",level,"variable-scope-mismatch",if !is_idle(y) { split_text(x,y,scope,theirs) } else {"Declared as $theirs, but used as $scope. The Declare node has no effect. $effect Fix: Set the Declare node to $scope scope." })
+        found(mut p,at,"",level,"variable-scope-mismatch",if !is_idle(y) { split_text(x,y,scope,theirs) } else {"Declared with $theirs scope, but used with $scope scope. The Declare node has no effect. $effect Fix: Set the Declare node to $scope scope." })
     }
     lead(mut p,at,near)
     share(mut p,at)

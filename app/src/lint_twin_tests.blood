@@ -12,9 +12,9 @@ test "a variable declared with one scope and used with another is marked on ever
     let x = p.brains[0].issues[0]
     assert p.brains[0].issues.count({ y => y.code == "variable-scope-mismatch" }) == 1
     assert issue_brief(p,p.brains[0],x) == "Variable declared as different scope"
-    assert x.message == "Declared as Local, but used as Object. The Declare node has no effect. The first value set on one object becomes the start value for all objects. Fix: Set the Declare node to Object scope."
+    assert x.message == "Declared with Local scope, but used with Object scope. The Declare node has no effect. The first value set on one object becomes the start value for all objects. Fix: Set the Declare node to Object scope."
     let names = names_of(p,"variable")
-    assert names.len() == 2 && names[0].clash == "Used as Object" && names[1].clash == "Declared as Local" && names[1].other.len() == 1
+    assert names.len() == 2 && names[0].clash == "Used with Object scope" && names[1].clash == "Declared with Local scope" && names[1].other.len() == 1
     assert right == ""
 }
 
@@ -23,6 +23,7 @@ test "a variable declared with one type and used with another" {
     let p = provide { std.sys.Host } { project_of([text.clone()])? }
     assert marks_on(p,0,"d") == "error variable-type-mismatch" && marks_on(p,0,"g") == "error variable-type-mismatch"
     assert issue_brief(p,p.brains[0],p.brains[0].issues[0]) == "Variable declared as different type"
+    assert p.brains[0].issues[0].message == "The Declare node has the type \"Generic list\", but 1 node uses the type \"Number\". The scope is correct. The Declare node has no effect. Nothing sets the variable, so it never has a value. Fix: Replace the Declare node with one that has the type \"Number\"."
     // Each brain can keep a Local of its own under the same name.
     let two = provide { std.sys.Host } { project_of(["d declare-boolean-variable identifier=at scope=Local initial_value=true\ng get-boolean-variable identifier=at scope=Local\nb branch\ne on-round-start\ne.exec_out > b.exec_in\ng.value > b.condition",text.lines().filter({ l => !l.starts_with("d ") }).map({ l => "$l\n" }).fold("",{ all, l => "$all$l" })])? }
     assert marks_on(two,0,"d") == "" && marks_on(two,1,"g") == "error variable-not-declared"

@@ -15,7 +15,7 @@ pub fn fix_label(p: Project, g: u64, x: Issue) -> str {
         "sets-nothing" | "variable-never-set" | "known-first-object-value" => match ty { "boolean" => "Set to off", "number" => "Set to 0", _ => "" }
         "known-bump-nothing" => if x.near.is_empty() { "" } else if n.op == "toggle" { "Start as off" } else { "Start at 0" }
         "variable-scope-mismatch" => if x.message.contains("Fix: Set the Declare node to") { "Use ${scope_word(n.symbol)} scope" } else { "" }
-        "variable-type-mismatch" => if x.message.contains("Fix: Replace it with a") { "Declare as ${type_words(n.symbol)}" } else { "" }
+        "variable-type-mismatch" => if x.message.contains("Fix: Replace the Declare node") { "Declare as ${type_words(n.symbol)}" } else { "" }
         "variable-not-declared" => if x.message.contains("Fix: Add a Declare node") { "Add Declare node" } else { "" }
         "variable-declared-again" => "Delete the others"
         "variable-unused" | "result-unused" => "Delete"
