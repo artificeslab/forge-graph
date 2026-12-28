@@ -83,7 +83,7 @@ to show them; without them there are dots.
 icons and sounds stay, and open pages ask to refresh. If anything is wrong with the download, nothing changes.
 A link from **Get a public link** stops when it starts again, so make a new one after.
 
-With `UPDATES=auto` in the settings it updates by itself when nobody is in a project, which suits a server you don't sit at.
+**Check for updates** in the menu looks right away. With `UPDATES=auto` in the settings it updates by itself when nobody is in a project, which suits a server you don't sit at.
 `UPDATES=off` never looks for new versions.
 
 **Docker:** in the folder with `compose.yaml`:

@@ -252,7 +252,7 @@ pub layer Quick(hall: std.sync.Shared<std.sync.Mutex<Hall>>, conf: Conf, site: S
                 let door = std.sync.Shared.with_mutex(hall,{ mut h => h.door.clone() })
                 let fresh = std.sync.Shared.with_mutex(hall,{ mut h => h.fresh.clone() })
                 let news = if is_own(req) && fresh.next != "" { ",\"next\":${std.json.encode(fresh.next)},\"can\":${conf.can},\"update\":${std.json.encode(fresh.state)}" } else { "" }
-                json(200,"{\"release\":\"$VERSION\"$news,\"version\":\"${site.version}\",\"model\":${conf.model},\"url\":${std.json.encode(open_url(hall,conf))},\"state\":${std.json.encode(door.state)},\"own\":${is_own(req) && conf.url == ""}}")
+                json(200,"{\"release\":\"$VERSION\",\"looking\":${fresh.look}$news,\"version\":\"${site.version}\",\"model\":${conf.model},\"url\":${std.json.encode(open_url(hall,conf))},\"state\":${std.json.encode(door.state)},\"own\":${is_own(req) && conf.url == ""}}")
             }
             16 => if std.sync.Shared.with_mutex(hall,{ mut h => find_room(mut h,first,now).is_some() }) { http.Response.text(200,ai_page("${seen_at(req,conf)}p/$first/ai")).with_content_type("text/plain; charset=utf-8").with_header("Cache-Control","no-store") } else { http.Response.text(404,"There is no such project") }
             6 => {
@@ -270,6 +270,11 @@ pub layer Quick(hall: std.sync.Shared<std.sync.Mutex<Hall>>, conf: Conf, site: S
                 // Nobody's page elsewhere may send here for them.
                 if !(req.header("Content-Type") ?? "").starts_with("application/json") { return .Reply(json(415,error("POST JSON here"))) }
                 let text = std.text.from_utf8_slice(req.body_bytes()) ?? ""
+                if text.starts_with("{\"op\":\"look\"") {
+                    if !is_own(req) { return .Reply(json(403,error("Only the computer that runs the server can do that"))) }
+                    std.sync.Shared.with_mutex(hall,{ mut h => h.fresh.look = true })
+                    return .Reply(json(200,"{}"))
+                }
                 if text.starts_with("{\"op\":\"update\"") {
                     if !is_own(req) || !conf.can { return .Reply(json(403,error("Only the computer that runs the server can do that"))) }
                     std.sync.Shared.with_mutex(hall,{ mut h => if h.fresh.next != "" { h.fresh.wanted = true; h.fresh.state = "Starting…" } })

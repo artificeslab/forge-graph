@@ -5,7 +5,7 @@ namespace server
 //! files, and ends in a way that has it started again.
 
 /// This version.
-pub const VERSION: str = "0.4"
+pub const VERSION: str = "0.4.1"
 priv const RELEASES: str = "https://github.com/artificeslab/forge-graph/releases"
 /// How the program ends to be started again, as the new one.
 pub const AGAIN: u8 = 75
@@ -18,6 +18,8 @@ pub struct Fresh {
     /// What it's doing, which ends in "…", or why it couldn't.
     state: str = ""
     wanted: bool = false
+    /// Someone asked to look now.
+    look: bool = false
 }
 
 /// Whether `a` is a later version than `b`: 0.10 is later than 0.9.
@@ -30,6 +32,9 @@ priv fn is_later(a: str, b: str) -> bool {
     false
 }
 
+/// `0.5` from a release's name, `v0.5`.
+priv fn tagged(name: str) -> str { version_at("/tag/$name") }
+
 /// `0.5` from the address the latest release is at, `…/releases/tag/v0.5`.
 priv fn version_at(address: str) -> str {
     let last = address.trim().split("/tag/v").get_cloned(1) ?? ""
@@ -38,6 +43,7 @@ priv fn version_at(address: str) -> str {
 
 test "a later version is told from an older one" {
     assert is_later("0.10","0.9") && is_later("1","0.9") && is_later("0.4.1","0.4") && !is_later("0.4","0.4") && !is_later("0.3","0.4")
+    assert tagged("v0.5") == "0.5" && tagged("") == "" && tagged("beta") == ""
     assert version_at("https://x.example/releases/tag/v0.5\r\n") == "0.5" && version_at("https://x.example/releases") == "" && version_at("https://x.example/tag/v0.5/../..") == ""
 }
 
@@ -63,6 +69,11 @@ priv fn fetch(url: str, more: Vec<str>) -> std.sys.Command {
 priv fn releases(said: str) -> str { if std.text.lower(said) is "off" | "no" | "false" | "0" { "" } else if said.starts_with("http") { said.clone() } else { RELEASES } }
 
 priv fn look(from: str) -> str needs { std.sys.Process } {
+    // GitHub says it at once here, and some minutes late on its page.
+    if from.starts_with("https://github.com/") {
+        let said: Option<std.sys.Output> = try std.sys.Process.run(heard(fetch("${from.replace("https://github.com/","https://api.github.com/repos/")}/latest",["--max-time","20","--user-agent","forge-graph"])))
+        if said is .Some(o) { let v = tagged(read(std.json.Value.parse(o.stdout) ?? .Null,"tag_name")); if v != "" { return v } }
+    }
     let got: Option<std.sys.Output> = try std.sys.Process.run(heard(fetch("$from/latest",["--max-time","20","--output",if std.os.target() is .Windows { "NUL" } else { "/dev/null" },"--write-out","%{redirect_url}"])))
     version_at(if got is .Some(o) { o.stdout } else { "" })
 }
@@ -165,18 +176,20 @@ pub fn keep_fresh(hall: std.sync.Shared<std.sync.Mutex<Hall>>, run: str, home: s
     let from = releases(said)
     let looked: u64 = 0
     loop {
-        let (over,wanted,known,busy) = std.sync.Shared.with_mutex(hall,{ mut h => (h.door.over || h.stop,h.fresh.wanted,h.fresh.next.clone(),h.rooms.any({ r => !r.here.is_empty() })) })
+        let (over,wanted,known,busy,asked) = std.sync.Shared.with_mutex(hall,{ mut h => (h.door.over || h.stop,h.fresh.wanted,h.fresh.next.clone(),h.rooms.any({ r => !r.here.is_empty() }),h.fresh.look) })
         if over { return }
         let now = std.sys.Clock.now()
-        if from != "" && (looked == 0 || now > looked+LOOK_NS) {
+        if from != "" && (looked == 0 || asked || now > looked+LOOK_NS) {
             looked = std.num.max(now,1)
             let next = look(from)
+            std.sync.Shared.with_mutex(hall,{ mut h => h.fresh.look = false })
             if next != "" && is_later(next,VERSION) && next != known {
                 std.sync.Shared.with_mutex(hall,{ mut h => h.fresh.next = next.clone() })
                 std.sys.Stdio.eprintln(if can { "Version $next is out. Open http://localhost:$port on this computer and choose Update." } else { "Version $next is out: $from/latest" })
                 continue
             }
         }
+        if asked && from == "" { std.sync.Shared.with_mutex(hall,{ mut h => h.fresh.look = false }) }
         if can && known != "" && (wanted || std.text.lower(said) == "auto" && !busy) {
             note_fresh(hall,"Downloading version $known…")
             let why = prepared(run,home,from,known)

@@ -5,7 +5,7 @@ namespace scope
 pub fn step(mut a: App, c: Catalog, e: Event) {
     if e.now > 0 { a.now = e.now }
     if e.t == "size" { a.w = e.x; a.h = e.y; a.motion.calm = e.b == 1; a.stale = true; if a.host == "" { a.host = e.v.clone() }; return }
-    if a.project.brains.is_empty() && !(e.t is "cmd" | "paste" | "in" | "quiet" | "fail" | "key") { return }
+    if a.project.brains.is_empty() && !(e.t is "cmd" | "door" | "paste" | "in" | "quiet" | "fail" | "key") { return }
     // A coast ends when anything else is done.
     if e.t is "down" | "key" | "cmd" { a.motion.zoom = Drift {} }
     match e.t {
@@ -208,6 +208,7 @@ pub fn run(mut a: App, c: Catalog, k: str, v: str) {
         "add-file" => { a.dialog = "waypoint"; a.adding = !a.project.brains.is_empty(); return }
         "ask" => { a.dialog = "ask"; return }
         "colors" => { a.colors = if rest == "halo" { "halo" } else { "plain" }; ask(mut a,"remember","\"colors\":\"${a.colors}\""); return }
+        "look" => { ask(mut a,"look",""); return }
         "public" => { a.door_state = if rest == "off" { "" } else { "Opening…" }; ask(mut a,"public","\"on\":${rest != "off"}"); return }
         "copy-ai" => { ask(mut a,"copy","\"text\":${std.json.encode(ai_line(a))}"); say(mut a,"Copied"); return }
         "close" => { a.dialog = ""; a.adding = false; a.edit = Editor {}; return }

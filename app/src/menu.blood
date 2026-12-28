@@ -97,6 +97,7 @@ priv fn menu_html(a: App) -> str {
             let been = recent_html(a)
             if been != "" { h.push("$been${kit.rule()}") }
             h.push(kit.item("dialog:settings","gear","Settings",""))
+            if a.own { h.push(kit.item("look","arrow-clockwise","Check for updates","")) }
             h.push(kit.item("dialog:keys","keyboard","Shortcuts","?"))
         }
         _ => {}

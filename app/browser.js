@@ -192,6 +192,7 @@ function act(a) {
     case 'left': goodbye(); room = ''; history.replaceState(null, '', base); clearTimeout(beating); beating = 0; listen(); break;
     case 'sync': me = a.body.me.id; post(a.body).then(r => now('heard', {v: JSON.stringify(r)}), () => now('lost')); break;
     case 'answer': post({op: 'ask', room, comment: a.comment}, 'work').catch(fail); break;
+    case 'look': look().catch(fail); break;
     case 'public': post({op: 'public', on: a.on}).then(follow).catch(fail); break;
     case 'frame': soon(); break;
     case 'beat': beatIn(a.after); break;
@@ -375,6 +376,15 @@ async function watch() {
   if (v.model) now('in', {k: 'model', v: '1'});
   return v;
 }
+async function look() {
+  watch.later = false; await post({op: 'look'});
+  for (let i = 0; i < 40; i++) {
+    const v = await watch();
+    if (v?.next) return;
+    if (v && !v.looking) { fail(Error(`Version ${v.release} is the newest`)); return; }
+    await new Promise(done => setTimeout(done, 500));
+  }
+}
 // The server puts a new version in its place and starts again, and the page after it.
 let updating = false;
 async function update() {
@@ -416,5 +426,5 @@ Promise.all([...arriving, document.fonts.load('400 12px Inter'), document.fonts.
   if (room) await join();
   const doc = await kept();
   if (doc) now('load', {v: 'kept'}, doc);
-  visit(); listen();
+  visit(); listen(); watch();
 }).catch(e => { document.body.append('This page couldn’t start. Refresh to try again.'); throw e; });
