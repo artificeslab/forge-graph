@@ -103,14 +103,20 @@ priv fn prepared(run: str, home: str, from: str, next: str) -> str needs { std.s
 }
 
 /// Fetch the release into `update`, whole and as it was published. Why not, or "".
-pub fn prepare(home: str, from: str, next: str) -> str needs { std.sys.Fs, std.sys.Process } {
+pub fn prepare(home: str, from: str, next: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let name = if std.os.target() is .Windows { "forge-graph-windows.zip" } else if tunnel_name().contains("arm64") { "forge-graph-aarch64.tar.gz" } else { "forge-graph-x86_64.tar.gz" }
     clear(home)
     let made: Option<()> = try std.sys.Fs.make_dir_all("$home/update")
     if made.is_none() { return "This folder can't be changed. Unpack the new version over it yourself." }
     for file in [name.clone(),"SHA256SUMS"] {
-        let got: Option<std.sys.Output> = try std.sys.Process.run(fetch("$from/download/v$next/$file",["--location","--max-time","300","--output","$home/update/$file"]))
-        if got.is_none() { return "The download didn't finish. Try again." }
+        // A line that drops for a moment isn't a reason to stop.
+        let got = false
+        for _ in 0..3 {
+            let done: Option<std.sys.Output> = try std.sys.Process.run(fetch("$from/download/v$next/$file",["--location","--max-time","300","--output","$home/update/$file"]))
+            if done.is_some() { got = true; break }
+            std.sys.Clock.sleep(std.time.millis(1000))
+        }
+        if !got { return "The download didn't finish. Try again." }
     }
     let data: Option<Vec<u8>> = try std.sys.Fs.read("$home/update/$name")
     let sums: Option<str> = try std.sys.Fs.read_text("$home/update/SHA256SUMS")
