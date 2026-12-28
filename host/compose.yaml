@@ -1,8 +1,9 @@
 # docker compose up -d                                  → http://localhost:8080
+# docker compose pull && docker compose up -d           → the newest version
 # DOMAIN=graph.example.com docker compose --profile https up -d   → https://graph.example.com
 services:
   graph:
-    build: .
+    image: ghcr.io/artificeslab/forge-graph:latest
     restart: unless-stopped
     ports: ["${PORT:-8080}:8080"]
     volumes: ["data:/data"]

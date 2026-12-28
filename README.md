@@ -45,13 +45,16 @@ cd forge-graph
 ./forge-graph
 ```
 
-**Docker**, from the folder you unpacked the Linux download into. This one also sets up https for your domain:
+**Docker**, with [compose.yaml](host/compose.yaml) in a folder. This one also sets up https for your domain:
 
 ```bash
 DOMAIN=graph.example.com docker compose --profile https up -d
 ```
 
 Without a domain, `docker compose up -d` is enough.
+
+**To update**, choose **Update** when the page says a new version is out. It takes a few seconds and keeps your projects and
+settings. With Docker, run `docker compose pull && docker compose up -d`.
 
 **To let people in**, choose **Share**, then **Get a public link**. It needs no account, domain or open ports. The link lasts until you
 stop the server. For one that lasts, use your own domain.

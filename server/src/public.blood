@@ -21,7 +21,7 @@ priv const FROM: str = "https://github.com/cloudflare/cloudflared/releases/lates
 /// The tunnel's program for this kind of computer.
 priv fn tunnel_name() -> str needs { std.sys.Process } {
     if std.os.target() is .Windows { return "cloudflared-windows-amd64.exe" }
-    let kind: Option<std.sys.Output> = try std.sys.Process.run(std.sys.argv_command(["uname","-m"]))
+    let kind: Option<std.sys.Output> = try std.sys.Process.run(heard(std.sys.argv_command(["uname","-m"])))
     let arm = if kind is .Some(o) { o.stdout.contains("aarch64") || o.stdout.contains("arm64") } else { false }
     if arm { "cloudflared-linux-arm64" } else { "cloudflared-linux-amd64" }
 }

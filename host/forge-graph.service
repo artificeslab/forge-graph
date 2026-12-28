@@ -17,6 +17,8 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=read-only
+# For the Update button, which puts a new version in this folder.
+ReadWritePaths=%h/forge-graph
 UMask=0077
 
 [Install]

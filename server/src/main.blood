@@ -82,7 +82,7 @@ test "an address is read, and anything else is all of them" {
 }
 
 priv fn listen(addr: u32, port: u16, signals: std.sys.SignalWatcher) needs { http.Exchange, http.SseHub, http.WorkerLane, http.Ticker, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
-    let (server,handle) = http.BoundServer.bind(http.ServerConfig { addr, port, tick_ms:.Some(5000), drain_ms:1500, config:http.Config { max_body:33554432, idle_ms:120000 } })?
+    let (server,handle) = http.BoundServer.bind(http.ServerConfig { addr, port, tick_ms:.Some(1000), drain_ms:1500, config:http.Config { max_body:33554432, idle_ms:120000 } })?
     handle.release()
     provide { http.PipeLane.None } { server.run_on_signals(signals)? }
 }
@@ -94,7 +94,33 @@ priv fn linger() needs { std.sys.Host } {
     let _: Option<std.bytes.Bytes> = try std.sys.Stdio.read_all_bytes(1)
 }
 
-priv fn serve() needs { std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, http.WorkerLimitExceeded } {
+/// Started by systemd itself, which starts it again when it ends that way.
+priv fn is_unit() -> bool needs { std.sys.Env, std.sys.Process } { (std.sys.Env.var("SYSTEMD_EXEC_PID") ?? "") == "${std.sys.Process.pid()}" }
+
+/// Run the server and stay: started again when it asks, as the new version after an update, in
+/// the same window. It ends when this does, by the end of its input.
+priv fn keep_running() needs { std.sys.Host } {
+    let me: Option<str> = try std.sys.Process.self_path()
+    let path = me ?? program()
+    loop {
+        let cmd = std.sys.argv_command([path.clone(),"serve","kept"])
+        cmd.stdout = std.sys.Stream.Capture
+        cmd.stderr = std.sys.Stream.Inherit
+        let started: Option<std.sys.PipeChild> = try std.sys.spawn_stdin(cmd)
+        let .Some(child) = started else { std.sys.Stdio.eprintln("Forge graph can't start"); linger(); return }
+        // It says nothing here: this ends when it does.
+        let said = std.bytes.Bytes.new()
+        loop { let more: Option<u64> = try child.read_some(mut said); if (more ?? 0) == 0 { break } }
+        let ended: Option<std.sys.Output> = try child.close()
+        let code = if ended is .Some(o) && o.status is .Code { code } { code } else { 1u8 }
+        if code == AGAIN { continue }
+        if code != 0 { linger(); std.sys.Process.exit(code) }
+        return
+    }
+}
+
+/// `kept` is by keep_running.
+priv fn serve(kept: bool) needs { std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, http.WorkerLimitExceeded } {
     let home = beside()
     // Made here, so that a new version's files never go over someone's settings.
     if !(std.sys.Fs.exists("$home/settings.txt") ?? true) {
@@ -102,15 +128,17 @@ priv fn serve() needs { std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError,
         if example is .Some(text) { let _: Option<()> = try std.sys.Fs.write("$home/settings.txt",text) }
     }
     let port = number("PORT",8080)
+    let can = kept || is_unit()
     let conf = Conf {
-        run:program(), root:setting("DATA","$home/data"), site:setting("SITE","$home/site"), url:setting("URL",""), key:setting("BOT_KEY","")
+        run:program(), can, root:setting("DATA","$home/data"), site:setting("SITE","$home/site"), url:setting("URL",""), key:setting("BOT_KEY","")
         model:setting("LLM_URL","") != "" && setting("LLM_MODEL","") != "", asks:number("LLM_PER_HOUR",60)
     }
-    let site = open_site(conf.site) catch { _ => { std.sys.Stdio.eprintln("The page can't be read from ${conf.site}. Unpack the whole download first."); linger(); return } }
+    let site = open_site(conf.site) catch { _ => { std.sys.Stdio.eprintln("The page can't be read from ${conf.site}. Unpack the whole download first."); std.sys.Process.exit(1); return } }
     std.sys.Fs.make_dir_all("${conf.root}/projects")?
     // What a job was in the middle of when the server last stopped.
     let half: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list("${conf.root}/waypoint")
     for e in half ?? [] { if e.name.ends_with(".new") || e.name.ends_with(".file") { let _ = try std.sys.Fs.remove("${conf.root}/waypoint/${e.name}") } }
+    let failed = false
     let hall = std.sync.Shared.new_mutex(Hall { root:conf.root.clone(), stored:stored(conf.root), most:number("MAX_MB",2048)*1048576 })
     defer std.sync.Shared.release_mutex(move hall)
     let signals = std.sys.Signals.open([.Int,.Term])?
@@ -120,17 +148,21 @@ priv fn serve() needs { std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError,
     std.sys.Stdio.eprintln("Forge graph is at http://localhost:$port and keeps its projects in ${conf.root}")
     if std.os.target() is .Windows { std.sys.Stdio.eprintln("Keep this window open. Closing it stops the server.") }
     if std.text.lower(setting("PUBLIC_LINK","")) is "on" | "yes" | "true" | "1" { std.sync.Shared.with_mutex(hall,{ mut h => h.door.wanted = true }) }
+    let updates = setting("UPDATES","")
     let at = "${setting("HOST","127.0.0.1")}:$port"
     provide { http.SseHub.Memory(http.SseHubConfig {}) } {
         provide { Slow(hall,conf) } {
             scope {
                 let workers = fork { pool.run() }
                 let door = fork { keep_door(hall,conf.root,at) }
+                let fresh = fork { keep_fresh(hall,conf.run,home,updates,can,port) }
+                // The end of its input is the end of what keeps it running.
+                let kin = fork { if kept { let end = std.bytes.Bytes.new(); let _: Option<u64> = try std.sys.Stdio.read_in(mut end); std.sync.Shared.with_mutex(hall,{ mut h => h.stop = true }) } }
                 defer pool.close()
                 provide { http.WorkerLane.FromPool(pool) } {
                     provide { Quick(hall,conf,site), Tidy(hall) } {
                         try { listen(address(setting("HOST","")),port.to_u16(),signals)? } catch {
-                            std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("Can't listen on port $port: $kind. Set another PORT in settings.txt."); linger() }
+                            std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("Can't listen on port $port: $kind. Set another PORT in settings.txt."); failed = true }
                             _ => std.sys.Stdio.eprintln("Two addresses are the same")
                         }
                     }
@@ -139,8 +171,12 @@ priv fn serve() needs { std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError,
                 std.sync.Shared.with_mutex(hall,{ mut h => tidy(mut h,now) })
                 std.sync.Shared.with_mutex(hall,{ mut h => h.door.over = true })
                 door.join_ok()
+                fresh.join_ok()
                 pool.close()
                 workers.join_ok()
+                let again = std.sync.Shared.with_mutex(hall,{ mut h => h.again })
+                if kept || again || failed { std.sys.Process.exit(if again { AGAIN } else if failed { 1u8 } else { 0u8 }) }
+                kin.join_ok()
             }
         }
     }
@@ -148,6 +184,12 @@ priv fn serve() needs { std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError,
 
 pub fn main() fails { std.sys.IoError, std.Malformed, http.WorkerLimitExceeded } {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        if (std.os.args().get_cloned(0) ?? "") == "job" { do_job()? } else { serve()? }
+        match std.os.args().get_cloned(0) ?? "" {
+            "job" => do_job()?
+            "prepare" => { let a = std.os.args(); if a.len() == 4 { std.sys.Stdio.write_out("${prepare(a[1],a[2],a[3])}\n")? } }
+            "version" => std.sys.Stdio.write_out("$VERSION\n")?
+            "serve" => serve(std.os.args().get_cloned(1) == .Some("kept"))?
+            _ => if is_unit() { serve(false)? } else { keep_running() }
+        }
     }
 }

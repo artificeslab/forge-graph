@@ -73,7 +73,7 @@ priv fn mcp(hall: std.sync.Shared<std.sync.Mutex<Hall>>, conf: Conf, base: str, 
         "initialize" => {
             let version = read(params,"protocolVersion")
             let guide = if room == "" { "Projects are Halo Infinite Forge scripts that people look at together in a browser. new_project makes one from a Waypoint link; give the person its link. The other tools take the project.\n\n${scope.agent_guide()}" } else { scope.agent_guide() }
-            answer(id,"{\"protocolVersion\":${std.json.encode(if version == "" { "2025-06-18" } else { version })},\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"forge-graph\",\"version\":\"0.3\"},\"instructions\":${std.json.encode(guide)}}")
+            answer(id,"{\"protocolVersion\":${std.json.encode(if version == "" { "2025-06-18" } else { version })},\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"forge-graph\",\"version\":\"$VERSION\"},\"instructions\":${std.json.encode(guide)}}")
         }
         "ping" => answer(id,"{}")
         "tools/list" => answer(id,"{\"tools\":${if room == "" { all_tools() } else { scope.agent_tools() }}}")

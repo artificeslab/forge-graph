@@ -15,7 +15,7 @@ account.
 A window stays open while it runs. Closing the window stops the server. To start it when you sign in, press `Win`+`R`, enter
 `shell:startup`, and put a shortcut to `forge-graph.exe` in the folder that opens.
 
-**Docker**, on any system. On Windows, that's Docker Desktop
+**Docker**, on any system. On Windows, that's Docker Desktop. You need only `compose.yaml` from the download
 
 ```bash
 docker compose up -d                                             # http://localhost:8080
@@ -65,6 +65,7 @@ a file called `.env` beside `compose.yaml`.
 | `DATA` | The folder projects are kept in. Copy it to back up | `data` beside the program |
 | `PUBLIC_LINK` | `on` makes a public link each time it starts | off |
 | `URL` | Its public address, when links come out wrong | what the browser asked for |
+| `UPDATES` | `auto` updates by itself, `off` never looks | asks you |
 | `BOT_KEY` | A secret bots must send. Set it if the server is public | none |
 | `MAX_MB` | The most all projects may take | `2048` |
 | `LLM_URL`, `LLM_MODEL`, `LLM_KEY` | Your model, below | none |
@@ -72,11 +73,24 @@ a file called `.env` beside `compose.yaml`.
 
 A project's link is its only key: whoever has it can read and change the project. Links can't be guessed.
 
-**Update:** stop it, put the new files over the old ones and start it again. Your projects and settings stay. Open pages ask to
-refresh.
-
 **Pictures:** the game's icons and sounds aren't included. Put your own `icons` and `sounds` folders in `site`
 to show them; without them there are dots.
+
+## Update
+
+**Windows, and Linux without Docker:** when a new version is out, the page says so on the computer that runs the server. Choose
+**Update**. It downloads the release, checks it, and starts again in the same window, in a few seconds. Your projects, settings,
+icons and sounds stay, and open pages ask to refresh. If anything is wrong with the download, nothing changes.
+A link from **Get a public link** stops when it starts again, so make a new one after.
+
+With `UPDATES=auto` in the settings it updates by itself when nobody is in a project, which suits a server you don't sit at.
+`UPDATES=off` never looks for new versions.
+
+**Docker:** in the folder with `compose.yaml`:
+
+```bash
+docker compose pull && docker compose up -d
+```
 
 ## Your model
 

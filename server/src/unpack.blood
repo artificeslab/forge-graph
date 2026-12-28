@@ -1,0 +1,82 @@
+namespace server
+
+//! Opens a release's download: a zip on Windows, a tar.gz elsewhere. Everything in one is under
+//! `forge-graph/`, and anything that isn't refuses the whole.
+
+pub struct Unpacked { path: str, data: Vec<u8> }
+
+priv const MOST: u64 = 134217728
+
+priv fn le(b: [u8], at: u64, size: u64) -> u64 fails { std.Malformed } {
+    if at+size > b.len() { fail std.Malformed { at } }
+    let n: u64 = 0
+    for i in 0..size { n = n*256+b[at+size-1-i].to_u64() }
+    n
+}
+
+/// A path inside the folder, or "" for the folder itself.
+priv fn inside(name: str) -> str fails { std.Malformed } {
+    let path = name.replace("\\","/")
+    if !path.starts_with("forge-graph/") || path.contains("..") || path.contains(":") || path.contains("//") { fail std.Malformed { at:0 } }
+    path[12..path.len()].clone()
+}
+
+pub fn unzip(b: [u8]) -> Vec<Unpacked> fails { std.Malformed } {
+    // The list of files is at the end, after which there may be a remark.
+    if b.len() < 22 { fail std.Malformed { at:0 } }
+    let end = b.len()-22
+    while le(b,end,4)? != 0x06054b50 { if end == 0 || end+66000 < b.len() { fail std.Malformed { at:end } }; end -= 1 }
+    let at = le(b,end+16,4)?
+    let out = Vec.new<Unpacked>()
+    let total: u64 = 0
+    for _ in 0..le(b,end+10,2)? {
+        if le(b,at,4)? != 0x02014b50 { fail std.Malformed { at } }
+        let (way,packed,size) = (le(b,at+10,2)?,le(b,at+20,4)?,le(b,at+24,4)?)
+        let (name_len,extra,remark,head) = (le(b,at+28,2)?,le(b,at+30,2)?,le(b,at+32,2)?,le(b,at+42,4)?)
+        if at+46+name_len > b.len() { fail std.Malformed { at } }
+        let name = std.text.from_utf8_slice(b[at+46..at+46+name_len]) ?? ""
+        at += 46+name_len+extra+remark
+        total += size
+        if total > MOST || le(b,head,4)? != 0x04034b50 { fail std.Malformed { at:head } }
+        let from = head+30+le(b,head+26,2)?+le(b,head+28,2)?
+        if from+packed > b.len() { fail std.Malformed { at:from } }
+        let path = inside(name)?
+        if path == "" || path.ends_with("/") { continue }
+        let data = if way == 0 { b[from..from+packed].to_vec() } else if way == 8 { inflated(b[from..from+packed],size)? } else { fail std.Malformed { at:head } }
+        if data.len() != size { fail std.Malformed { at:head } }
+        out.push(Unpacked { path, data })
+    }
+    out
+}
+
+pub fn untar(packed: [u8]) -> Vec<Unpacked> fails { std.Malformed } {
+    let b = (try std.compress.gzip.decompress(packed,MOST)).ok() ?? fail std.Malformed { at:0 }
+    let out = Vec.new<Unpacked>()
+    let at: u64 = 0
+    while at+512 <= b.len() && b[at] != 0 {
+        let name = ""
+        for i in 0..100 { if b[at+i] == 0 { break }; name.push(std.text.from_scalar(b[at+i].to_u32())) }
+        let size: u64 = 0
+        for i in 124..136 { let c = b[at+i]; if c >= 48 && c <= 55 { size = size*8+(c-48).to_u64() } }
+        let kind = b[at+156]
+        let from = at+512
+        if from+size > b.len() { fail std.Malformed { at } }
+        // Ordinary files only: folders are made as they're needed, and there are no links.
+        if kind == 48 || kind == 0 {
+            let path = inside(name)?
+            if path != "" { out.push(Unpacked { path, data:b[from..from+size].to_vec() }) }
+        } else if kind != 53 { fail std.Malformed { at } }
+        at = from+(size+511)/512*512
+    }
+    out
+}
+
+priv fn inflated(b: [u8], size: u64) -> Vec<u8> fails { std.Malformed } {
+    (try std.compress.deflate.inflate(b,std.compress.deflate.Options { max_out:size+1 })).ok() ?? fail std.Malformed { at:0 }
+}
+
+test "a download is opened, and one that would write elsewhere is refused" {
+    assert inside("forge-graph/site/a/x.js")? == "site/a/x.js" && inside("forge-graph/")? == ""
+    for bad in ["../x","forge-graph/../../x","/etc/passwd","forge-graph/c:/x"] { assert (try inside(bad)).is_err() }
+    assert (try unzip(b"not a zip, only some words that go on")).is_err() && (try untar(b"nor is this a tar")).is_err()
+}

@@ -68,6 +68,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed } {
         let body = "</head><body><div id='stage'></div>"
         for id in ["tools","style","zoom","panel","inspector","top","thread","edit","finder","menu","welcome","hint","dialog"] { body.push("<div id='$id'></div>") }
         body.push("<div id='update' class='panel bar' role='status' hidden><span>New version</span>${kit.button("later","","Later",kit.Look {})}${kit.button("refresh","arrow-clockwise","Refresh",kit.Look { style:"primary" })}</div>")
+        body.push("<div id='fresh' class='panel bar' role='status' hidden><span></span>${kit.button("update-later","","Later",kit.Look {})}${kit.button("update-now","download-simple","Update",kit.Look { style:"primary" })}</div>")
         body.push("<input id='file' type='file' accept='.json,.mvar' hidden><noscript>This needs JavaScript to start WebAssembly.</noscript></body></html>")
         // The version is of everything, and the page has to know its own.
         let version = std.text.fmt_hex_u64(std.hash.xxh64("$script$head$body",0),16)

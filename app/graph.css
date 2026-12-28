@@ -92,8 +92,9 @@ canvas {display:block;width:100vw;height:100vh}
 .dialog hr {margin:2px 0}
 .dialog .row {padding-left:4px}
 .dialog .field.grow {flex:1}
-#update {left:50%;top:12px;translate:-50% 0;padding:5px 5px 5px 16px;background:#17304a}
-#update[hidden] {display:none}
+#update,#fresh {left:50%;top:12px;translate:-50% 0;padding:5px 5px 5px 16px;background:#17304a}
+#update[hidden],#fresh[hidden],#fresh button[hidden] {display:none}
+#update:not([hidden]) ~ #fresh {top:58px}
 @media (max-width:1100px) {.title {display:none} .side {bottom:76px}}
 #style:not(:empty)~#hint .toast {bottom:122px}
 

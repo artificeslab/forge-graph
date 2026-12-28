@@ -1,0 +1,200 @@
+namespace server
+
+//! New versions. The program looks for one now and then, and puts it in place when it's told to:
+//! it fetches the release, compares it with the sums published beside it, tries it, swaps the
+//! files, and ends in a way that has it started again.
+
+/// This version.
+pub const VERSION: str = "0.4"
+priv const RELEASES: str = "https://github.com/artificeslab/forge-graph/releases"
+/// How the program ends to be started again, as the new one.
+pub const AGAIN: u8 = 75
+priv const LOOK_NS: u64 = 21600000000000
+
+/// What's known of a new version, and how putting it in place goes.
+pub struct Fresh {
+    /// The newer version, or "".
+    next: str = ""
+    /// What it's doing, which ends in "…", or why it couldn't.
+    state: str = ""
+    wanted: bool = false
+}
+
+/// Whether `a` is a later version than `b`: 0.10 is later than 0.9.
+priv fn is_later(a: str, b: str) -> bool {
+    let (x,y) = (a.split("."),b.split("."))
+    for i in 0..std.num.max(x.len(),y.len()) {
+        let (m,n) = (std.num.parse_u64(x.get_cloned(i) ?? "0") ?? 0,std.num.parse_u64(y.get_cloned(i) ?? "0") ?? 0)
+        if m != n { return m > n }
+    }
+    false
+}
+
+/// `0.5` from the address the latest release is at, `…/releases/tag/v0.5`.
+priv fn version_at(address: str) -> str {
+    let last = address.trim().split("/tag/v").get_cloned(1) ?? ""
+    if last != "" && last.len() < 20 && last.split(".").all({ p => (std.num.parse_u64(p) ?? 999999) < 999999 }) { last } else { "" }
+}
+
+test "a later version is told from an older one" {
+    assert is_later("0.10","0.9") && is_later("1","0.9") && is_later("0.4.1","0.4") && !is_later("0.4","0.4") && !is_later("0.3","0.4")
+    assert version_at("https://x.example/releases/tag/v0.5\r\n") == "0.5" && version_at("https://x.example/releases") == "" && version_at("https://x.example/tag/v0.5/../..") == ""
+}
+
+/// The sum published for a file: a line of `SHA256SUMS`.
+priv fn sum_of(list: str, name: str) -> str {
+    for line in list.lines() { if line.trim().ends_with("  $name") || line.trim().ends_with(" *$name") { return std.text.lower(line.trim().split(" ").get_cloned(0) ?? "") } }
+    ""
+}
+
+/// The same command with what it says kept.
+pub fn heard(move cmd: std.sys.Command) -> std.sys.Command { cmd.stdout = std.sys.Stream.Capture; cmd }
+
+priv fn fetch(url: str, more: Vec<str>) -> std.sys.Command {
+    // A page of one's own releases may be on one's own network.
+    let words: Vec<str> = ["curl","-q","--fail","--silent","--proto",if url.starts_with("http://") { "=http" } else { "=https" }]
+    words.append_cloned(more)
+    words.push("--")
+    words.push(url.clone())
+    std.sys.argv_command(words)
+}
+
+/// Where to look, or "" not to: UPDATES is off, auto, or the address of other releases.
+priv fn releases(said: str) -> str { if std.text.lower(said) is "off" | "no" | "false" | "0" { "" } else if said.starts_with("http") { said.clone() } else { RELEASES } }
+
+priv fn look(from: str) -> str needs { std.sys.Process } {
+    let got: Option<std.sys.Output> = try std.sys.Process.run(heard(fetch("$from/latest",["--max-time","20","--output",if std.os.target() is .Windows { "NUL" } else { "/dev/null" },"--write-out","%{redirect_url}"])))
+    version_at(if got is .Some(o) { o.stdout } else { "" })
+}
+
+priv fn walk(dir: str, under: str, mut out: Vec<str>) needs { std.sys.Fs } {
+    let all: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list("$dir/$under")
+    for e in all ?? [] {
+        let path = if under == "" { e.name.clone() } else { "$under/${e.name}" }
+        if e.kind is .Dir { walk(dir,path,mut out) } else { out.push(path) }
+    }
+}
+
+/// Empty the folder a new version is prepared in. Only ever that one.
+priv fn clear(home: str) needs { std.sys.Fs } {
+    let files = Vec.new<str>()
+    walk("$home/update","",mut files)
+    for f in files { let _ = try std.sys.Fs.remove("$home/update/$f") }
+}
+
+/// The name of the program's file here.
+priv fn program_name() -> str { if std.os.target() is .Windows { "forge-graph.exe" } else { "forge-graph" } }
+
+/// `prepare`, done by a copy of this program that lives for it alone, as what's fetched is opened.
+priv fn prepared(run: str, home: str, from: str, next: str) -> str needs { std.sys.Process } {
+    let did: Option<std.sys.Output> = try std.sys.Process.run(heard(std.sys.argv_command([run.clone(),"prepare",home.clone(),from.clone(),next.clone()])))
+    if did is .Some(o) { o.stdout.trim().clone() } else { "The new version couldn't be prepared, so nothing was changed." }
+}
+
+/// Fetch the release into `update`, whole and as it was published. Why not, or "".
+pub fn prepare(home: str, from: str, next: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let name = if std.os.target() is .Windows { "forge-graph-windows.zip" } else if tunnel_name().contains("arm64") { "forge-graph-aarch64.tar.gz" } else { "forge-graph-x86_64.tar.gz" }
+    clear(home)
+    let made: Option<()> = try std.sys.Fs.make_dir_all("$home/update")
+    if made.is_none() { return "This folder can't be changed. Unpack the new version over it yourself." }
+    for file in [name.clone(),"SHA256SUMS"] {
+        let got: Option<std.sys.Output> = try std.sys.Process.run(fetch("$from/download/v$next/$file",["--location","--max-time","300","--output","$home/update/$file"]))
+        if got.is_none() { return "The download didn't finish. Try again." }
+    }
+    let data: Option<Vec<u8>> = try std.sys.Fs.read("$home/update/$name")
+    let sums: Option<str> = try std.sys.Fs.read_text("$home/update/SHA256SUMS")
+    let whole = data ?? []
+    if whole.is_empty() || std.enc.hex_32(std.crypto.sha256(whole)) != sum_of(sums ?? "",name) { return "The download isn't what was published, so nothing was changed." }
+    let opened = if name.ends_with(".zip") { try unzip(whole) } else { try untar(whole) }
+    let files = opened.ok() ?? return "The download can't be opened, so nothing was changed."
+    for need in [program_name(),"site/index.html","site/version","site/catalog.bin"] { if !files.any({ f => f.path == need }) { return "The download isn't whole, so nothing was changed." } }
+    for f in files {
+        let path = "$home/update/new/${f.path}"
+        let end = (try path.rfind("/")).ok() ?? 0
+        let wrote = try { std.sys.Fs.make_dir_all(path[0..end])?; std.sys.Fs.write_atomic(path,f.data)? }
+        if wrote.is_err() { return "There's no room for the download" }
+    }
+    let program = "$home/update/new/${program_name()}"
+    if !runs(program) { return "This computer couldn't open the file" }
+    // It has to start here before anything makes way for it.
+    let says: Option<std.sys.Output> = try std.sys.Process.run(heard(std.sys.argv_command([program,"version"])))
+    if says is .Some(o) && o.stdout.trim() == next { "" } else { "The new version doesn't run on this computer, so nothing was changed." }
+}
+
+/// Let a file be run, which only Windows needs no word for.
+priv fn runs(path: str) -> bool needs { std.sys.Fs } {
+    if std.os.target() is .Windows { return true }
+    let fd: Option<std.os.Fd> = try std.sys.Fs.open(path,.Read)
+    let .Some(f) = move fd else { return false }
+    let set: Option<()> = try std.sys.set_file_mode(f,0o755)
+    std.sys.Fs.close_quiet(move f)
+    set.is_some()
+}
+
+/// Put what's in `from` in its place in `home`. The page's parts have names of their own, so they
+/// go first; then the program, whose old file is kept aside as it's still running; then the
+/// rest. If the program can't be placed nothing has changed. Projects and settings aren't touched.
+priv fn swap(home: str, from: str, program: str, aside: str) -> bool needs { std.sys.Fs } {
+    let files = Vec.new<str>()
+    walk(from,"",mut files)
+    for f in files { if f.starts_with("site/a/") && !place(home,from,f) { return false } }
+    let kept: Option<()> = try std.sys.Fs.rename("$home/$program","$home/$aside")
+    if kept.is_none() { return false }
+    if !place(home,from,program) { let _ = try std.sys.Fs.rename("$home/$aside","$home/$program"); return false }
+    for f in files { if !f.starts_with("site/a/") && f != program && f != "settings.txt" && !f.starts_with("data/") { let _ = place(home,from,f) } }
+    // Parts of the page that the new one doesn't have.
+    let parts: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list("$home/site/a")
+    for e in parts ?? [] { if !files.contains("site/a/${e.name}") { let _ = try std.sys.Fs.remove("$home/site/a/${e.name}") } }
+    true
+}
+
+priv fn place(home: str, from: str, file: str) -> bool needs { std.sys.Fs } {
+    if (try file.rfind("/")).ok() is .Some(i) { let _ = try std.sys.Fs.make_dir_all("$home/${file[0..i]}") }
+    let moved: Option<()> = try std.sys.Fs.rename("$from/$file","$home/$file")
+    moved.is_some()
+}
+
+priv fn note_fresh(hall: std.sync.Shared<std.sync.Mutex<Hall>>, state: str) { std.sync.Shared.with_mutex(hall,{ mut h => h.fresh.state = state.clone(); if !state.ends_with("…") { h.fresh.wanted = false } }) }
+
+/// Look for new versions and put one in place when it's wanted, until the server stops. With
+/// `auto` that's as soon as nobody is in a project.
+pub fn keep_fresh(hall: std.sync.Shared<std.sync.Mutex<Hall>>, run: str, home: str, said: str, can: bool, port: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    // Files a version before this one left while it was still running.
+    let all: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(home)
+    for e in all ?? [] { if e.name.starts_with("forge-graph-old-") { let _ = try std.sys.Fs.remove("$home/${e.name}") } }
+    let from = releases(said)
+    let looked: u64 = 0
+    loop {
+        let (over,wanted,known,busy) = std.sync.Shared.with_mutex(hall,{ mut h => (h.door.over || h.stop,h.fresh.wanted,h.fresh.next.clone(),h.rooms.any({ r => !r.here.is_empty() })) })
+        if over { return }
+        let now = std.sys.Clock.now()
+        if from != "" && (looked == 0 || now > looked+LOOK_NS) {
+            looked = std.num.max(now,1)
+            let next = look(from)
+            if next != "" && is_later(next,VERSION) && next != known {
+                std.sync.Shared.with_mutex(hall,{ mut h => h.fresh.next = next.clone() })
+                std.sys.Stdio.eprintln(if can { "Version $next is out. Open http://localhost:$port on this computer and choose Update." } else { "Version $next is out: $from/latest" })
+                continue
+            }
+        }
+        if can && known != "" && (wanted || std.text.lower(said) == "auto" && !busy) {
+            note_fresh(hall,"Downloading version $known…")
+            let why = prepared(run,home,from,known)
+            if why == "" {
+                note_fresh(hall,"Starting version $known…")
+                if swap(home,"$home/update/new",program_name(),"forge-graph-old-$VERSION${if std.os.target() is .Windows { ".exe" } else { "" }}") {
+                    clear(home)
+                    std.sys.Stdio.eprintln("Starting version $known")
+                    std.sync.Shared.with_mutex(hall,{ mut h => h.again = true; h.stop = true })
+                    return
+                }
+                why = "This folder can't be changed. Unpack the new version over it yourself."
+            }
+            clear(home)
+            note_fresh(hall,why)
+            // Not again by itself before the next look.
+            if std.text.lower(said) == "auto" { std.sync.Shared.with_mutex(hall,{ mut h => h.fresh.next = "" }) }
+        }
+        std.sys.Clock.sleep(std.time.millis(400))
+    }
+}

@@ -302,6 +302,8 @@ addEventListener('submit', e => { e.preventDefault(); now('cmd', {k: e.target.da
 function command(k, more) {
   if (k === 'refresh') { keep().then(() => location.reload()); return; }
   if (k === 'later') { $('#update').hidden = true; return; }
+  if (k === 'update-later') { $('#fresh').hidden = true; watch.later = true; return; }
+  if (k === 'update-now') { update(); return; }
   const talk = $('[data-in=talk]');
   now('cmd', {...more, k, v: k === 'post' && talk ? talk.value : ''});
 }
@@ -358,6 +360,7 @@ document.addEventListener('visibilitychange', () => {
 });
 // Without a stream, as behind a proxy that holds it back, it asks.
 setInterval(() => { if (room && !document.hidden && !listening()) now('beat'); }, 1500);
+setInterval(() => { if (!document.hidden) watch(); }, 600000);
 setInterval(() => { if (stream?.readyState === EventSource.CLOSED) listen(); }, 5000);
 
 async function watch() {
@@ -365,8 +368,32 @@ async function watch() {
   if (!v) return null;
   now('door', {k: v.url, v: v.state, b: +!!v.own});
   if (v.version !== VERSION && watch.seen !== v.version) { watch.seen = v.version; $('#update').hidden = false; }
+  if (v.next && !watch.later && !updating) {
+    const bar = $('#fresh'), [, , go] = bar.children;
+    bar.firstChild.textContent = `Version ${v.next} is out`; go.lastChild.textContent = v.can ? 'Update' : 'See it'; go.dataset.can = v.can ? 1 : ''; bar.hidden = false;
+  }
   if (v.model) now('in', {k: 'model', v: '1'});
   return v;
+}
+// The server puts a new version in its place and starts again, and the page after it.
+let updating = false;
+async function update() {
+  const bar = $('#fresh'), [say, later, go] = bar.children;
+  if (!go.dataset.can) { open('https://github.com/artificeslab/forge-graph/releases/latest', '_blank', 'noopener'); return; }
+  const was = await fetch(base + 'version', {cache: 'no-store'}).then(r => r.json()).catch(() => null);
+  if (!was) return;
+  updating = true; later.hidden = go.hidden = true; say.textContent = 'Starting…';
+  const stop = why => { updating = false; say.textContent = why; later.hidden = go.hidden = false; };
+  try { await post({op: 'update'}); } catch (e) { stop(e.message); return; }
+  for (let gone = 0; gone < 90;) {
+    await new Promise(done => setTimeout(done, 700));
+    const v = await fetch(base + 'version', {cache: 'no-store'}).then(r => r.json()).catch(() => null);
+    if (!v) { gone++; say.textContent = 'Starting again…'; continue; }
+    if (v.release !== was.release) { await keep(); location.reload(); return; }
+    if (v.update) say.textContent = v.update;
+    if (v.update && !v.update.endsWith('…')) { stop(v.update); return; }
+  }
+  stop('It didn’t start again. Look at its window.');
 }
 // While a public link is being made, what the server says of it.
 async function follow() {

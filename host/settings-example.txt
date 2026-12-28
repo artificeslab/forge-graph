@@ -9,6 +9,9 @@
 # Your own domain, when you have one that leads here
 #URL=https://graph.example.com
 
+# New versions: ask first (the usual), "auto" to update by itself when nobody is in a project, or "off"
+#UPDATES=auto
+
 # A secret your bots must send. Set one if the server is public
 #BOT_KEY=
 
